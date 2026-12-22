@@ -1,4 +1,12 @@
 import { useState, useEffect, useMemo } from "react";
+import {
+  isPushSupported,
+  getPushPermission,
+  subscribeToPush,
+  unsubscribeFromPush,
+  loadNotificationPreferences,
+  saveNotificationPreferences,
+} from "../services/pushNotifications";
 import { useSearchParams } from "react-router-dom";
 import { supabase } from "../services/supabase";
 import StaffManagement from "./StaffManagement";
@@ -67,6 +75,12 @@ function SettingsPage({ role, profile, session }) {
   const [now, setNow] = useState(() => Date.now());
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [message, setMessage] = useState({ text: "", type: "info" });
+  const [pushPrefs, setPushPrefs] = useState(null);
+  const [pushPrefsLoading, setPushPrefsLoading] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushPermission, setPushPermission] = useState(
+    typeof Notification !== "undefined" ? Notification.permission : "default"
+  );
 
   const showMsg = (text, type = "info") => {
     setMessage({ text, type });
@@ -128,6 +142,75 @@ function SettingsPage({ role, profile, session }) {
     }, timeoutMs);
     return () => clearTimeout(id);
   }, [session, now]);
+
+  useEffect(() => {
+    if (!profile?.id) return;
+    let active = true;
+    async function loadPrefs() {
+      setPushPrefsLoading(true);
+      try {
+        const prefs = await loadNotificationPreferences(profile.id);
+        if (!active) return;
+        setPushPrefs(prefs);
+      } catch (err) {
+        if (active) showMsg(err.message || "Could not load notification preferences.", "error");
+      } finally {
+        if (active) setPushPrefsLoading(false);
+      }
+    }
+    loadPrefs();
+    return () => {
+      active = false;
+    };
+  }, [profile?.id]);
+
+  async function updatePushPref(key, value) {
+    if (!profile?.id || !pushPrefs) return;
+    const next = { ...pushPrefs, [key]: value };
+    setPushPrefs(next);
+    try {
+      await saveNotificationPreferences(profile.id, {
+        push_enabled: next.push_enabled,
+        expiry_enabled: next.expiry_enabled,
+        alert_90: next.alert_90,
+        alert_60: next.alert_60,
+        alert_30: next.alert_30,
+        alert_7: next.alert_7,
+        alert_expired: next.alert_expired,
+      });
+    } catch (err) {
+      showMsg(err.message || "Could not save notification preferences.", "error");
+    }
+  }
+
+  async function handleEnablePush() {
+    if (!profile?.id) return;
+    setPushBusy(true);
+    try {
+      await subscribeToPush(profile.id);
+      setPushPermission(getPushPermission());
+      await updatePushPref("push_enabled", true);
+      showMsg("Push notifications enabled for this device.", "success");
+    } catch (err) {
+      showMsg(err.message || "Could not enable push notifications.", "error");
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
+  async function handleDisablePush() {
+    if (!profile?.id) return;
+    setPushBusy(true);
+    try {
+      await unsubscribeFromPush();
+      await updatePushPref("push_enabled", false);
+      showMsg("Push notifications disabled for this device.", "info");
+    } catch (err) {
+      showMsg(err.message || "Could not disable push notifications.", "error");
+    } finally {
+      setPushBusy(false);
+    }
+  }
 
   const handleUpdateName = async (e) => {
     e.preventDefault();
@@ -635,28 +718,64 @@ function SettingsPage({ role, profile, session }) {
               <p className="text-sm text-gray-500 mt-1">Choose how you receive alerts.</p>
             </div>
             <div className="p-6 space-y-4">
-              {[
-                { label: "Email Notifications", checked: emailNotifications, onChange: setEmailNotifications },
-                { label: "SMS Notifications", checked: smsNotifications, onChange: setSmsNotifications },
-                { label: "Expiry Alerts", checked: expiryAlerts, onChange: setExpiryAlerts },
-                { label: "Low Stock Alerts", checked: lowStockAlerts, onChange: setLowStockAlerts },
-              ].map(({ label, checked, onChange }) => (
-                <div key={label} className="flex items-center justify-between p-3 rounded-xl border border-[#e2e8f0]">
-                  <p className="text-sm text-gray-900">{label}</p>
-                  <button
-                    role="switch"
-                    aria-checked={checked}
-                    className={`relative w-12 h-6 rounded-full p-0.5 transition-colors ${
-                      checked ? "bg-[#0d7c78]" : "bg-[#e2e8f0]"
-                    }`}
-                    onClick={() => onChange(!checked)}
-                  >
-                    <span className={`block w-5 h-5 rounded-full bg-white shadow ${
-                      checked ? "translate-x-6" : "translate-x-1"
-                    } transition-transform`} />
-                  </button>
-                </div>
-              ))}
+              {pushPrefsLoading || !pushPrefs ? (
+                <p className="text-sm text-gray-500">Loading preferences...</p>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between p-3 rounded-xl border border-[#e2e8f0]">
+                    <div>
+                      <p className="text-sm text-gray-900">Push Notifications</p>
+                      <p className="text-xs text-gray-500">
+                        {isPushSupported()
+                          ? `Permission: ${pushPermission}`
+                          : "Not supported in this browser"}
+                      </p>
+                    </div>
+                    {pushPrefs.push_enabled ? (
+                      <button
+                        onClick={handleDisablePush}
+                        disabled={pushBusy}
+                        className="text-sm text-red-600 font-medium hover:underline"
+                      >
+                        {pushBusy ? "Working..." : "Disable"}
+                      </button>
+                    ) : (
+                      <button
+                        onClick={handleEnablePush}
+                        disabled={pushBusy || !isPushSupported()}
+                        className="btn-primary text-xs py-2 px-4"
+                      >
+                        {pushBusy ? "Enabling..." : "Enable"}
+                      </button>
+                    )}
+                  </div>
+
+                  {[
+                    { key: "expiry_enabled", label: "Expiry Alerts" },
+                    { key: "alert_90", label: "90-day alerts" },
+                    { key: "alert_60", label: "60-day alerts" },
+                    { key: "alert_30", label: "30-day alerts" },
+                    { key: "alert_7", label: "7-day alerts" },
+                    { key: "alert_expired", label: "Expired batch alerts" },
+                  ].map(({ key, label }) => (
+                    <div key={key} className="flex items-center justify-between p-3 rounded-xl border border-[#e2e8f0]">
+                      <p className="text-sm text-gray-900">{label}</p>
+                      <button
+                        role="switch"
+                        aria-checked={pushPrefs[key]}
+                        className={`relative w-12 h-6 rounded-full p-0.5 transition-colors ${
+                          pushPrefs[key] ? "bg-[#0d7c78]" : "bg-[#e2e8f0]"
+                        }`}
+                        onClick={() => updatePushPref(key, !pushPrefs[key])}
+                      >
+                        <span className={`block w-5 h-5 rounded-full bg-white shadow ${
+                          pushPrefs[key] ? "translate-x-6" : "translate-x-1"
+                        } transition-transform`} />
+                      </button>
+                    </div>
+                  ))}
+                </>
+              )}
             </div>
           </div>
           )}
