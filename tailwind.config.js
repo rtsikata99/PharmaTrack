@@ -1,0 +1,97 @@
+/** @type {import('tailwindcss').Config} */
+export default {
+  content: [
+    "./index.html",
+    "./src/**/*.{js,ts,jsx,tsx}",
+  ],
+  theme: {
+    extend: {
+      colors: {
+        pharmacy: {
+          dark: "#0e2a47",
+          navy: "#16324f",
+          teal: "#0ea5a0",
+          tealDark: "#0d7c78",
+          tealLight: "#e7f6f5",
+          tealGlass: "rgba(14, 165, 160, 0.08)",
+          accent: "#8b5cf6",
+          accentLight: "#ede9fe",
+          error: "#dc2626",
+          errorLight: "#fef2f2",
+          warning: "#d97706",
+          warningLight: "#fffbeb",
+          success: "#15803d",
+          successLight: "#f0fdf4",
+          surface: "#ffffff",
+          surfaceAlt: "#f8fafc",
+          surfaceGlass: "rgba(255, 255, 255, 0.7)",
+          border: "#e2e8f0",
+          borderDark: "#cbd5e1",
+          muted: "#64748b",
+          mutedLight: "#94a3b8",
+          ink: "#0f172a",
+          inkLight: "#334155",
+        },
+        // Top-level aliases for @apply compatibility
+        "teal-dark": "#0d7c78",
+        "teal-light": "#e7f6f5",
+        "surface-alt": "#f8fafc",
+        "surface-glass": "rgba(255, 255, 255, 0.7)",
+        "border-dark": "#cbd5e1",
+        "ink-light": "#334155",
+      },
+      fontFamily: {
+        sans: ["system-ui", "-apple-system", "BlinkMacSystemFont", "Segoe UI", "Roboto", "Inter", "sans-serif"],
+        mono: ["ui-monospace", "Consolas", "monospace"],
+      },
+      fontSize: {
+        xs: ["0.75rem", { lineHeight: "1rem" }],
+        sm: ["0.875rem", { lineHeight: "1.25rem" }],
+        base: ["1rem", { lineHeight: "1.5rem" }],
+        lg: ["1.125rem", { lineHeight: "1.75rem" }],
+        xl: ["1.25rem", { lineHeight: "1.75rem" }],
+        "2xl": ["1.5rem", { lineHeight: "2rem" }],
+        "3xl": ["1.875rem", { lineHeight: "2.25rem" }],
+        "4xl": ["2.25rem", { lineHeight: "2.5rem" }],
+      },
+      borderRadius: {
+        sm: "6px",
+        md: "8px",
+        lg: "12px",
+        xl: "16px",
+        "2xl": "20px",
+        "3xl": "24px",
+        full: "9999px",
+      },
+      boxShadow: {
+        sm: "0 1px 2px 0 rgb(0 0 0 / 0.05)",
+        md: "0 4px 6px -1px rgb(0 0 0 / 0.06), 0 2px 4px -2px rgb(0 0 0 / 0.03)",
+        lg: "0 10px 15px -3px rgb(0 0 0 / 0.08), 0 4px 6px -4px rgb(0 0 0 / 0.04)",
+        xl: "0 20px 25px -5px rgb(0 0 0 / 0.08), 0 8px 10px -6px rgb(0 0 0 / 0.04)",
+        inner: "inset 0 2px 4px 0 rgb(0 0 0 / 0.05)",
+        glow: "0 0 20px rgba(14, 165, 160, 0.15)",
+      },
+      spacing: {
+        "4.5": "1.125rem",
+        "5.5": "1.375rem",
+        "18": "4.5rem",
+      },
+      animation: {
+        "fade-in": "fadeIn 0.3s ease-out forwards",
+        "slide-up": "slideUp 0.4s ease-out forwards",
+        "pulse-soft": "pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite",
+      },
+      keyframes: {
+        fadeIn: {
+          "0%": { opacity: "0" },
+          "100%": { opacity: "1" },
+        },
+        slideUp: {
+          "0%": { opacity: "0", transform: "translateY(12px)" },
+          "100%": { opacity: "1", transform: "translateY(0)" },
+        },
+      },
+    },
+  },
+  plugins: [],
+}
