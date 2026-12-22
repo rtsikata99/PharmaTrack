@@ -1075,7 +1075,7 @@ function Dashboard({ activePage, setActivePage, profile, setProfile, session }) 
                   {profileMenuOpen && (
                     <div
                       role="menu"
-                      className="absolute right-0 top-[calc(100%+0.75rem)] z-50 w-80 max-w-[calc(100vw-1.5rem)] bg-white border border-[#e2e8f0] rounded-2xl shadow-xl overflow-hidden animate-fade-in"
+                      className="fixed left-1/2 top-20 -translate-x-1/2 z-50 w-[calc(100vw-2rem)] max-w-[20rem] max-h-[calc(100dvh-6rem)] overflow-y-auto bg-white border border-[#e2e8f0] rounded-2xl shadow-xl animate-fade-in sm:absolute sm:left-auto sm:right-0 sm:top-[calc(100%+0.75rem)] sm:translate-x-0 sm:w-80 sm:max-h-none"
                     >
                       {/* Profile Header */}
                       <div className="relative bg-gradient-to-br from-[#0e2a47] via-[#16324f] to-[#0d7c78] px-5 pt-6 pb-5 text-center">
