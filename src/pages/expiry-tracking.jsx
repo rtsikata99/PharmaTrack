@@ -1,676 +1,1261 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { supabase } from "../services/supabase";
 import {
   CalendarClock,
-  Pill,
+  CalendarDays,
   Package,
   AlertTriangle,
   Clock,
   ShieldAlert,
   Trash2,
   X,
-  User,
   Search,
-  Filter,
   Download,
-  ChevronRight,
   Eye,
-  Edit,
-  Plus,
-  Download as DownloadIcon,
   FileText,
-  BarChart3,
+  ArrowLeft,
+  RefreshCw,
+  CheckCircle2,
+  Loader2,
+  ChevronLeft,
+  ChevronRight,
+  Undo2,
+  Info,
+  SlidersHorizontal,
+  ClipboardList,
 } from "lucide-react";
+import {
+  classifyExpiry,
+  todayDayNumber,
+  dateToDayNumber,
+  formatDateOnly,
+  formatDaysRemaining,
+  formatCurrency,
+  downloadCsv,
+} from "../utils/expiry";
+import {
+  DEFAULT_ALERT_THRESHOLDS,
+  normalizeThresholds,
+  syncInAppExpiryAlerts,
+} from "../services/expiryAlerts";
 
-const MS_PER_DAY = 1000 * 60 * 60 * 24;
+const PRIMARY_BUTTON =
+  "inline-flex items-center justify-center gap-2 rounded-xl bg-[#0ea5a0] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#0d7c78] disabled:cursor-not-allowed disabled:opacity-50";
+const SECONDARY_BUTTON =
+  "inline-flex items-center justify-center gap-2 rounded-xl border border-[#e2e8f0] bg-white px-4 py-2.5 text-sm font-semibold text-[#334155] shadow-sm transition-colors hover:bg-[#f8fafc] disabled:cursor-not-allowed disabled:opacity-50";
+const SMALL_SECONDARY =
+  "inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-xs font-semibold text-[#334155] transition-colors hover:bg-[#f8fafc] disabled:cursor-not-allowed disabled:opacity-50";
 
-function startOfToday() {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  return d.getTime();
+const MOVEMENT_LABELS = {
+  received: "Received",
+  dispensed: "Dispensed",
+  damaged: "Damaged",
+  expired: "Expired / disposed",
+  return: "Returned to supplier",
+  transfer: "Transfer",
+  quarantined: "Quarantined",
+  disposed: "Disposed",
+};
+
+const ACTION_LABELS = {
+  quarantined: "Marked as quarantined",
+  disposed: "Disposed",
+  returned_to_supplier: "Returned to supplier",
+  restored: "Restored",
+};
+
+const REPORT_TYPES = [
+  { value: "expired", label: "Expired medicines" },
+  { value: "30", label: "Expiring within 30 days" },
+  { value: "60", label: "Expiring within 60 days" },
+  { value: "90", label: "Expiring within 90 days" },
+  { value: "supplier", label: "Supplier expiry records (expired + ≤90 days)" },
+];
+
+const ACTION_COPY = {
+  quarantine: {
+    title: "Mark batch as quarantined",
+    icon: ShieldAlert,
+    iconClass: "bg-amber-50 text-amber-600",
+    confirmLabel: "Confirm quarantine",
+    confirmClass:
+      "inline-flex items-center justify-center gap-2 rounded-xl bg-amber-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-50",
+  },
+  dispose: {
+    title: "Record disposal",
+    icon: Trash2,
+    iconClass: "bg-red-50 text-red-600",
+    confirmLabel: "Confirm disposal",
+    confirmClass:
+      "inline-flex items-center justify-center gap-2 rounded-xl bg-red-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50",
+  },
+  return: {
+    title: "Record supplier return",
+    icon: Undo2,
+    iconClass: "bg-blue-50 text-blue-600",
+    confirmLabel: "Confirm return",
+    confirmClass: PRIMARY_BUTTON,
+  },
+};
+
+function StatusBadge({ status }) {
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide ${status.badgeClass}`}
+    >
+      <span className={`h-1.5 w-1.5 rounded-full ${status.dotClass}`} />
+      {status.label}
+    </span>
+  );
 }
 
-function formatDateOnly(dateStr) {
-  if (!dateStr) return "-";
-  return new Date(dateStr + "T00:00:00").toLocaleDateString();
+function SummaryCard({ title, value, subtitle, icon: Icon, tone }) {
+  return (
+    <div className="stat-card p-4">
+      <div className="mb-3 flex items-start justify-between gap-2">
+        <p className="text-[11px] font-semibold uppercase leading-tight tracking-wider text-gray-500">
+          {title}
+        </p>
+        <div
+          className={`flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-xl ${tone}`}
+        >
+          <Icon size={17} />
+        </div>
+      </div>
+      <p className="text-2xl font-bold tracking-tight text-gray-900">{value}</p>
+      <p className="mt-1 text-xs text-gray-500">{subtitle}</p>
+    </div>
+  );
 }
 
-function daysRemaining(expiryDate) {
-  if (!expiryDate) return null;
-  const today = startOfToday();
-  const expiry = new Date(expiryDate + "T00:00:00").getTime();
-  return Math.ceil((expiry - today) / MS_PER_DAY);
-}
-
-function classifyExpiry(expiryDate) {
-  const days = daysRemaining(expiryDate);
-  if (days === null) return { label: "Unknown", level: "info", color: "bg-gray-100 text-gray-700", days };
-  if (days < 0) return { label: "Expired", level: "error", color: "bg-red-50 text-red-700 border border-red-100", days };
-  if (days <= 30) return { label: "Critical", level: "error", color: "bg-red-100 text-red-700 border border-red-100", days };
-  if (days <= 60) return { label: "Warning", level: "warning", color: "bg-amber-100 text-amber-700 border border-amber-100", days };
-  if (days <= 90) return { label: "Upcoming", level: "info", color: "bg-blue-100 text-blue-700 border border-blue-100", days };
-  return { label: "Safe", level: "success", color: "bg-green-100 text-green-700 border border-green-100", days };
-}
-
-function currency(value) {
-  return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).valueOf
-    ? new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(value || 0)
-    : `$${(value || 0).toFixed(2)}`;
+function DetailField({ label, children }) {
+  return (
+    <div className="rounded-xl border border-[#e2e8f0] bg-white p-4">
+      <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">
+        {label}
+      </p>
+      <div className="mt-1 text-sm font-medium text-gray-900">{children}</div>
+    </div>
+  );
 }
 
 function ExpiryTracking({ role }) {
   const isManager = role === "manager";
-  const [profile, setProfile] = useState(null);
-
-  // Load current user profile for audit logging
-  useEffect(() => {
-    async function loadProfile() {
-      try {
-        const { data: { session } } = await supabase.auth.getSession();
-        if (session?.user) {
-          const { data: profileData } = await supabase
-            .from("profiles")
-            .select("id, full_name, role")
-            .eq("id", session.user.id)
-            .single();
-          if (profileData) setProfile(profileData);
-        }
-      } catch {
-        // Profile load failure is non-fatal
-      }
-    }
-    loadProfile();
-  }, []);
 
   const [products, setProducts] = useState([]);
   const [batches, setBatches] = useState([]);
-  const [movements, setMovements] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
+  const [actionLogs, setActionLogs] = useState([]);
+  const [thresholds, setThresholds] = useState(DEFAULT_ALERT_THRESHOLDS);
+  const [userId, setUserId] = useState(null);
 
-  // UI state
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [message, setMessage] = useState({ text: "", type: "info" });
+  const [reloadTick, setReloadTick] = useState(0);
+  const messageTimer = useRef(null);
+
+  const [todayNumber, setTodayNumber] = useState(() => todayDayNumber());
+
+  // Monitoring table state
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [supplierFilter, setSupplierFilter] = useState("all");
-  const [dateRangeFilter, setDateRangeFilter] = useState("all");
+  const [expiryFrom, setExpiryFrom] = useState("");
+  const [expiryTo, setExpiryTo] = useState("");
+  const [sortBy, setSortBy] = useState("expiry_asc");
   const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
-  const [selectedBatch, setSelectedBatch] = useState(null);
-  const [batchModalOpen, setBatchModalOpen] = useState(false);
+  const [pageSize, setPageSize] = useState(10);
 
-  // Action modals
-  const [quarantineBatchId, setQuarantineBatchId] = useState(null);
-  const [disposeBatchId, setDisposeBatchId] = useState(null);
-  const [returnBatchId, setReturnBatchId] = useState(null);
-  const [quarantineQty, setQuarantineQty] = useState("");
-  const [disposeQty, setDisposeQty] = useState("");
-  const [returnQty, setReturnQty] = useState("");
-  const [actionLoading, setActionLoading] = useState(false);
-  const [message, setMessage] = useState({ text: "", type: "info" });
+  // Batch details view
+  const [selectedBatchId, setSelectedBatchId] = useState(null);
+  const [detailMovements, setDetailMovements] = useState([]);
+  const [detailMovementsLoading, setDetailMovementsLoading] = useState(false);
+  const [detailMovementsError, setDetailMovementsError] = useState("");
 
-  const showMsg = (text, type = "info") => {
+  // Expiry action confirmation dialog
+  const [actionModal, setActionModal] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  // Reports state
+  const [reportType, setReportType] = useState("expired");
+  const [reportSupplier, setReportSupplier] = useState("all");
+  const [reportFrom, setReportFrom] = useState("");
+  const [reportTo, setReportTo] = useState("");
+
+  const showMsg = useCallback((text, type = "info") => {
     setMessage({ text, type });
-    setTimeout(() => setMessage({ text: "", type: "info" }), 5000);
-  };
-
-  // Load data
-  useEffect(() => {
-    let active = true;
-    async function loadData() {
-      try {
-        setLoading(true);
-        const [pRes, bRes, mRes, sRes] = await Promise.all([
-          supabase.from("products").select("*").order("generic_name"),
-          supabase.from("product_batches").select("*").order("expiry_date", { ascending: true }),
-          supabase.from("stock_movements").select("*").order("created_at", { ascending: false }).limit(100),
-          supabase.from("suppliers").select("*").order("name"),
-        ]);
-
-        if (pRes.error) throw pRes.error;
-        if (bRes.error) throw bRes.error;
-        if (mRes.error) throw mRes.error;
-        if (sRes.error) throw sRes.error;
-
-        if (active) {
-          setProducts(pRes.data || []);
-          setBatches(bRes.data || []);
-          setMovements(mRes.data || []);
-          setSuppliers(sRes.data || []);
-        }
-      } catch (err) {
-        if (active) {
-          setError(err.message || "Could not load expiry tracking data.");
-          showMsg(err.message || "Failed to load data.", "error");
-        }
-      } finally {
-        if (active) setLoading(false);
-      }
-    }
-    loadData();
-    return () => { active = false; };
+    if (messageTimer.current) clearTimeout(messageTimer.current);
+    messageTimer.current = setTimeout(
+      () => setMessage({ text: "", type: "info" }),
+      6000
+    );
   }, []);
 
-  // Product lookup
+  useEffect(
+    () => () => {
+      if (messageTimer.current) clearTimeout(messageTimer.current);
+    },
+    []
+  );
+
+  // Refresh "today" regularly so status changes automatically at midnight.
+  useEffect(() => {
+    const timer = setInterval(() => setTodayNumber(todayDayNumber()), 60000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Current authenticated user id (used for created_by / performed_by).
+  useEffect(() => {
+    let active = true;
+    supabase.auth
+      .getUser()
+      .then(({ data }) => {
+        if (active) setUserId(data?.user?.id ?? null);
+      })
+      .catch(() => {
+        if (active) setUserId(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const loadData = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) setLoading(true);
+    setLoadError("");
+    try {
+      const [productsRes, batchesRes, suppliersRes, settingsRes, logsRes] =
+        await Promise.all([
+          supabase.from("products").select("*").order("generic_name"),
+          supabase
+            .from("product_batches")
+            .select("*")
+            .order("expiry_date", { ascending: true }),
+          supabase.from("suppliers").select("id, name").order("name"),
+          supabase
+            .from("expiry_alert_settings")
+            .select("id, threshold_days, threshold_label, is_active"),
+          supabase
+            .from("expiry_action_log")
+            .select("*")
+            .order("performed_at", { ascending: false })
+            .limit(300),
+        ]);
+
+      if (productsRes.error) throw productsRes.error;
+      if (batchesRes.error) throw batchesRes.error;
+
+      setProducts(productsRes.data || []);
+      setBatches(batchesRes.data || []);
+      setSuppliers(suppliersRes.error ? [] : suppliersRes.data || []);
+      setThresholds(
+        settingsRes.error
+          ? DEFAULT_ALERT_THRESHOLDS
+          : normalizeThresholds(settingsRes.data)
+      );
+      setActionLogs(logsRes.error ? [] : logsRes.data || []);
+    } catch (err) {
+      console.error("Expiry tracking load error:", err);
+      if (!silent) {
+        setLoadError(err.message || "Could not load expiry tracking data.");
+      }
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    loadData();
+  }, [loadData]);
+
+  // Product and supplier lookups
   const productMap = useMemo(() => {
     const map = {};
-    products.forEach(p => { map[p.id] = p; });
+    products.forEach((product) => {
+      map[product.id] = product;
+    });
     return map;
   }, [products]);
 
-  // Supplier lookup
-  const supplierMap = useMemo(() => {
-    const map = {};
-    suppliers.forEach(s => { map[s.id] = s; });
-    return map;
-  }, [suppliers]);
-
-  // Classified batches
+  // Classify every batch from the current date.
   const classifiedBatches = useMemo(() => {
-    return (batches || []).map(batch => {
-      const product = productMap[batch.product_id];
-      const classification = classifyExpiry(batch.expiry_date);
-      const stockValue = Number(batch.quantity_on_hand || 0) * Number(batch.unit_cost || 0);
-      return {
-        ...batch,
-        product,
-        classification,
-        stockValue,
-      };
+    return batches
+      .map((batch) => {
+        const product = productMap[batch.product_id];
+        const classification = classifyExpiry(batch.expiry_date, todayNumber);
+        const quantity = Number(batch.quantity_on_hand || 0);
+        const unitCost = Number(batch.unit_cost || 0);
+        const stockValue = quantity * unitCost;
+        const genericName = product?.generic_name || "";
+        const brandName = product?.brand_name || "";
+        const medicineName = brandName || genericName || "Unknown medicine";
+        return {
+          ...batch,
+          product,
+          classification,
+          quantity,
+          unitCost,
+          stockValue,
+          genericName,
+          brandName,
+          medicineName,
+          isQuarantined: batch.stock_status === "quarantined",
+        };
+      })
+      .sort((a, b) =>
+        String(a.expiry_date || "").localeCompare(
+          String(b.expiry_date || "")
+        )
+      );
+  }, [batches, productMap, todayNumber]);
+
+  const supplierOptions = useMemo(() => {
+    const names = new Set();
+    batches.forEach((batch) => {
+      const name = (batch.supplier || "").trim();
+      if (name) names.add(name);
     });
-  }, [batches, productMap]);
+    suppliers.forEach((supplier) => {
+      if (supplier?.name) names.add(supplier.name.trim());
+    });
+    return [...names].sort((a, b) => a.localeCompare(b));
+  }, [batches, suppliers]);
 
-  // Filtered batches
+  // Overview statistics. At-risk totals use one pass over batches so a batch is
+  // never counted twice, even when it falls inside several expiry windows.
+  const stats = useMemo(() => {
+    const withDays = classifiedBatches.filter(
+      (batch) => batch.classification.days !== null
+    );
+    const expired = withDays.filter((batch) => batch.classification.days < 0);
+    const within30 = withDays.filter(
+      (batch) =>
+        batch.classification.days >= 0 && batch.classification.days <= 30
+    );
+    const within60 = withDays.filter(
+      (batch) =>
+        batch.classification.days >= 0 && batch.classification.days <= 60
+    );
+    const within90 = withDays.filter(
+      (batch) =>
+        batch.classification.days >= 0 && batch.classification.days <= 90
+    );
+    const atRisk = withDays.filter(
+      (batch) => batch.classification.days <= 90
+    );
+    const unitsAtRisk = atRisk.reduce((sum, batch) => sum + batch.quantity, 0);
+    const valueAtRisk = atRisk.reduce(
+      (sum, batch) => sum + batch.stockValue,
+      0
+    );
+
+    return {
+      expiredCount: expired.length,
+      within30Count: within30.length,
+      within60Count: within60.length,
+      within90Count: within90.length,
+      unitsAtRisk,
+      valueAtRisk,
+      expiredUnits: expired.reduce((sum, batch) => sum + batch.quantity, 0),
+      expiredValue: expired.reduce((sum, batch) => sum + batch.stockValue, 0),
+    };
+  }, [classifiedBatches]);
+
+  const cards = useMemo(
+    () => [
+      {
+        title: "Total expired batches",
+        value: stats.expiredCount.toLocaleString(),
+        subtitle: "Batches past expiry date",
+        icon: AlertTriangle,
+        tone: "bg-red-50 text-red-600",
+      },
+      {
+        title: "Expiring within 30 days",
+        value: stats.within30Count.toLocaleString(),
+        subtitle: "Critical window (today–30 days)",
+        icon: Clock,
+        tone: "bg-orange-50 text-orange-600",
+      },
+      {
+        title: "Expiring within 60 days",
+        value: stats.within60Count.toLocaleString(),
+        subtitle: "Includes the 30-day window",
+        icon: CalendarClock,
+        tone: "bg-amber-50 text-amber-600",
+      },
+      {
+        title: "Expiring within 90 days",
+        value: stats.within90Count.toLocaleString(),
+        subtitle: "Includes 30 and 60-day windows",
+        icon: CalendarDays,
+        tone: "bg-blue-50 text-blue-600",
+      },
+      {
+        title: "Total units at risk",
+        value: stats.unitsAtRisk.toLocaleString(),
+        subtitle: "Expired + expiring within 90 days",
+        icon: Package,
+        tone: "bg-[#0ea5a0]/10 text-[#0d7c78]",
+      },
+      {
+        title: "Estimated stock value at risk",
+        value: formatCurrency(stats.valueAtRisk),
+        subtitle: "Estimated inventory cost",
+        icon: FileText,
+        tone: "bg-purple-50 text-purple-600",
+      },
+    ],
+    [stats]
+  );
+
+  // Monitoring table filtering and sorting
   const filteredBatches = useMemo(() => {
-    const today = startOfToday();
-    const range30 = new Date(today + 30 * MS_PER_DAY);
-    const range60 = new Date(today + 60 * MS_PER_DAY);
-    const range90 = new Date(today + 90 * MS_PER_DAY);
+    const term = searchTerm.trim().toLowerCase();
+    const fromNumber = expiryFrom ? dateToDayNumber(expiryFrom) : null;
+    const toNumber = expiryTo ? dateToDayNumber(expiryTo) : null;
 
-    return classifiedBatches.filter(batch => {
-      // Search
-      if (searchTerm) {
-        const term = searchTerm.toLowerCase();
-        const productName = (batch.product?.generic_name || "").toLowerCase();
-        const brandName = (batch.product?.brand_name || "").toLowerCase();
-        const batchNum = (batch.batch_number || "").toLowerCase();
-        if (!productName.includes(term) && !brandName.includes(term) && !batchNum.includes(term)) {
-          return false;
-        }
+    const list = classifiedBatches.filter((batch) => {
+      if (term) {
+        const haystack = [
+          batch.product?.generic_name,
+          batch.product?.brand_name,
+          batch.product?.strength,
+          batch.batch_number,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(term)) return false;
       }
 
-      // Status filter
-      if (statusFilter !== "all") {
-        const days = daysRemaining(batch.expiry_date);
-        if (statusFilter === "expired" && !(days !== null && days < 0)) return false;
-        if (statusFilter === "critical" && !(days !== null && days >= 0 && days <= 30)) return false;
-        if (statusFilter === "warning" && !(days !== null && days > 30 && days <= 60)) return false;
-        if (statusFilter === "upcoming" && !(days !== null && days > 60 && days <= 90)) return false;
-        if (statusFilter === "safe" && !(days !== null && days > 90)) return false;
+      if (
+        statusFilter !== "all" &&
+        batch.classification.key !== statusFilter
+      ) {
+        return false;
       }
 
-      // Supplier filter
-      if (supplierFilter !== "all" && batch.supplier !== supplierFilter) return false;
+      if (
+        supplierFilter !== "all" &&
+        (batch.supplier || "").trim() !== supplierFilter
+      ) {
+        return false;
+      }
 
-      // Date range filter
-      if (dateRangeFilter !== "all") {
-        const days = daysRemaining(batch.expiry_date);
-        if (dateRangeFilter === "expired" && !(days !== null && days < 0)) return false;
-        if (dateRangeFilter === "30days" && !(days !== null && days >= 0 && days <= 30)) return false;
-        if (dateRangeFilter === "60days" && !(days !== null && days > 30 && days <= 60)) return false;
-        if (dateRangeFilter === "90days" && !(days !== null && days > 60 && days <= 90)) return false;
+      if (fromNumber !== null || toNumber !== null) {
+        const expiryNumber = dateToDayNumber(batch.expiry_date);
+        if (expiryNumber === null) return false;
+        if (fromNumber !== null && expiryNumber < fromNumber) return false;
+        if (toNumber !== null && expiryNumber > toNumber) return false;
       }
 
       return true;
     });
-  }, [classifiedBatches, searchTerm, statusFilter, supplierFilter, dateRangeFilter]);
 
-  // Summary stats
-  const stats = useMemo(() => {
-    const today = startOfToday();
-    const expired = classifiedBatches.filter(b => {
-      const d = daysRemaining(b.expiry_date);
-      return d !== null && d < 0;
-    });
-    const critical30 = classifiedBatches.filter(b => {
-      const d = daysRemaining(b.expiry_date);
-      return d !== null && d >= 0 && d <= 30;
-    });
-    const warning60 = classifiedBatches.filter(b => {
-      const d = daysRemaining(b.expiry_date);
-      return d !== null && d > 30 && d <= 60;
-    });
-    const upcoming90 = classifiedBatches.filter(b => {
-      const d = daysRemaining(b.expiry_date);
-      return d !== null && d > 60 && d <= 90;
-    });
-    const atRisk = [...expired, ...critical30, ...warning60, ...upcoming90];
-    const unitsAtRisk = atRisk.reduce((sum, b) => sum + Number(b.quantity_on_hand || 0), 0);
-    const valueAtRisk = atRisk.reduce((sum, b) => sum + (Number(b.quantity_on_hand || 0) * Number(b.unit_cost || 0)), 0);
+    if (sortBy === "expiry_desc") {
+      list.sort((a, b) =>
+        String(b.expiry_date || "").localeCompare(
+          String(a.expiry_date || "")
+        )
+      );
+    } else if (sortBy === "medicine_asc") {
+      list.sort((a, b) => a.medicineName.localeCompare(b.medicineName));
+    } else if (sortBy === "quantity_desc") {
+      list.sort((a, b) => b.quantity - a.quantity);
+    } else {
+      list.sort(
+        (a, b) =>
+          String(a.expiry_date || "").localeCompare(
+            String(b.expiry_date || "")
+          ) ||
+          String(a.batch_number || "").localeCompare(
+            String(b.batch_number || "")
+          )
+      );
+    }
 
-    return [
-      { title: "Expired Batches", value: expired.length, color: "bg-red-50 text-red-700 border border-red-100", icon: AlertTriangle, subtitle: "Batches past expiry date" },
-      { title: "Expiring ≤30 Days", value: critical30.length, color: "bg-red-100 text-red-700 border border-red-100", icon: Clock, subtitle: "Critical expiry window" },
-      { title: "Expiring ≤60 Days", value: warning60.length, color: "bg-amber-100 text-amber-700 border border-amber-100", icon: ShieldAlert, subtitle: "Warning expiry window" },
-      { title: "Expiring ≤90 Days", value: upcoming90.length, color: "bg-blue-100 text-blue-700 border border-blue-100", icon: CalendarClock, subtitle: "Upcoming expiry window" },
-      { title: "Units at Risk", value: unitsAtRisk, color: "bg-orange-50 text-orange-700 border border-orange-100", icon: Package, subtitle: "Total quantity affected" },
-      { title: "Est. Value at Risk", value: currency(valueAtRisk), color: "bg-purple-50 text-purple-700 border border-purple-100", icon: FileText, subtitle: "Estimated inventory cost" },
-    ];
-  }, [classifiedBatches]);
+    return list;
+  }, [
+    classifiedBatches,
+    searchTerm,
+    statusFilter,
+    supplierFilter,
+    expiryFrom,
+    expiryTo,
+    sortBy,
+  ]);
 
-  // Pagination
   const totalPages = Math.max(1, Math.ceil(filteredBatches.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
   const paginatedBatches = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
+    const start = (safePage - 1) * pageSize;
     return filteredBatches.slice(start, start + pageSize);
-  }, [filteredBatches, currentPage, pageSize]);
+  }, [filteredBatches, safePage, pageSize]);
 
-  // Alert centre
+  // Alert centre (live from current thresholds)
   const alerts = useMemo(() => {
-    const today = startOfToday();
-    const alertList = [];
-    classifiedBatches.forEach(batch => {
-      const days = daysRemaining(batch.expiry_date);
-      if (days === null) return;
-      const product = batch.product;
-      if (!product) return;
+    const list = [];
+    for (const batch of classifiedBatches) {
+      if (!batch.product || batch.quantity <= 0) continue;
+      const days = batch.classification.days;
+      if (days === null) continue;
 
+      const crossed = thresholds.filter((threshold) => days <= threshold);
+      if (crossed.length === 0) continue;
+
+      const mostUrgentThreshold = Math.min(...crossed);
+      let key = "upcoming";
+      let level = "info";
       if (days < 0) {
-        alertList.push({
-          id: `expired-${batch.id}`,
-          medicine: product.generic_name,
-          batchNumber: batch.batch_number,
-          expiryDate: batch.expiry_date,
-          quantity: batch.quantity_on_hand,
-          level: "error",
-          label: "Expired",
-          type: "expiry",
-        });
+        key = "expired";
+        level = "error";
       } else if (days <= 30) {
-        alertList.push({
-          id: `critical-${batch.id}`,
-          medicine: product.generic_name,
-          batchNumber: batch.batch_number,
-          expiryDate: batch.expiry_date,
-          quantity: batch.quantity_on_hand,
-          level: "error",
-          label: "Critical (≤30 days)",
-          type: "expiry",
-        });
+        key = "critical";
+        level = "error";
       } else if (days <= 60) {
-        alertList.push({
-          id: `warning-${batch.id}`,
-          medicine: product.generic_name,
-          batchNumber: batch.batch_number,
-          expiryDate: batch.expiry_date,
-          quantity: batch.quantity_on_hand,
-          level: "warning",
-          label: "Warning (31-60 days)",
-          type: "expiry",
-        });
-      } else if (days <= 90) {
-        alertList.push({
-          id: `upcoming-${batch.id}`,
-          medicine: product.generic_name,
-          batchNumber: batch.batch_number,
-          expiryDate: batch.expiry_date,
-          quantity: batch.quantity_on_hand,
-          level: "info",
-          label: "Upcoming (61-90 days)",
-          type: "expiry",
-        });
-      }
-    });
-    return alertList.sort((a, b) => {
-      const order = { error: 0, warning: 1, info: 2 };
-      return (order[a.level] || 99) - (order[b.level] || 99);
-    });
-  }, [classifiedBatches]);
-
-  // Action handlers
-  const handleQuarantine = async (e) => {
-    e.preventDefault();
-    if (!quarantineBatchId || !quarantineQty) return;
-    setActionLoading(true);
-    try {
-      const qty = Number(quarantineQty);
-      const batch = batches.find(b => b.id === quarantineBatchId);
-      if (!batch || qty > Number(batch.quantity_on_hand)) {
-        showMsg("Invalid quantity for quarantine.", "error");
-        return;
+        key = "warning";
+        level = "warning";
       }
 
-      // Record stock movement
-      const { error: moveError } = await supabase
-        .from("stock_movements")
-        .insert({
-          batch_id: quarantineBatchId,
-          movement_type: "damaged",
-          quantity: qty,
-          notes: "Quarantined due to expiry",
-          created_by: profile?.id,
-        });
-      if (moveError) throw moveError;
+      const thresholdLabels = {
+        0: "Expired",
+        30: "Urgent (≤30 days)",
+        60: "Warning (≤60 days)",
+        90: "Upcoming (≤90 days)",
+      };
+      const label =
+        thresholdLabels[mostUrgentThreshold] ||
+        `Alert (≤${mostUrgentThreshold} days)`;
 
-      // Update batch quantity
-      const { error: updError } = await supabase
-        .from("product_batches")
-        .update({ quantity_on_hand: Number(batch.quantity_on_hand) - qty })
-        .eq("id", quarantineBatchId);
-      if (updError) throw updError;
+      list.push({
+        id: batch.id,
+        key,
+        level,
+        label,
+        batch,
+      });
+    }
 
-      // Log expiry action
-      await supabase.from("expiry_action_log").insert({
-        batch_id: quarantineBatchId,
-        action_type: "quarantined",
-        quantity_affected: qty,
-        notes: "Batch quarantined due to expiry",
-        performed_by: profile?.id,
+    const order = { expired: 0, critical: 1, warning: 2, upcoming: 3 };
+    return list.sort(
+      (a, b) =>
+        (order[a.key] ?? 9) - (order[b.key] ?? 9) ||
+        String(a.batch.expiry_date || "").localeCompare(
+          String(b.batch.expiry_date || "")
+        )
+    );
+  }, [classifiedBatches, thresholds]);
+
+  // Store in-app alerts once per batch per threshold.
+  useEffect(() => {
+    if (loading) return;
+    let cancelled = false;
+    syncInAppExpiryAlerts(supabase, batches, thresholds, todayNumber).then(
+      ({ error }) => {
+        if (error && !cancelled) {
+          console.warn(
+            "In-app expiry alert log was not saved. Apply supabase/006_expiry_module_upgrade.sql if needed:",
+            error.message
+          );
+        }
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [batches, thresholds, todayNumber, loading]);
+
+  const expiredWithStock = useMemo(
+    () =>
+      classifiedBatches.filter(
+        (batch) =>
+          batch.classification.days !== null &&
+          batch.classification.days < 0 &&
+          batch.quantity > 0
+      ),
+    [classifiedBatches]
+  );
+
+  // Reports
+  const reportBatches = useMemo(() => {
+    const fromNumber = reportFrom ? dateToDayNumber(reportFrom) : null;
+    const toNumber = reportTo ? dateToDayNumber(reportTo) : null;
+
+    return classifiedBatches.filter((batch) => {
+      const days = batch.classification.days;
+      if (days === null) return false;
+
+      if (reportType === "expired" && !(days < 0)) return false;
+      if (reportType === "30" && !(days >= 0 && days <= 30)) return false;
+      if (reportType === "60" && !(days >= 0 && days <= 60)) return false;
+      if (reportType === "90" && !(days >= 0 && days <= 90)) return false;
+      if (reportType === "supplier") {
+        if (!(batch.supplier || "").trim()) return false;
+        if (!(days <= 90)) return false;
+      }
+
+      if (
+        reportSupplier !== "all" &&
+        (batch.supplier || "").trim() !== reportSupplier
+      ) {
+        return false;
+      }
+
+      if (fromNumber !== null || toNumber !== null) {
+        const expiryNumber = dateToDayNumber(batch.expiry_date);
+        if (expiryNumber === null) return false;
+        if (fromNumber !== null && expiryNumber < fromNumber) return false;
+        if (toNumber !== null && expiryNumber > toNumber) return false;
+      }
+
+      return true;
+    });
+  }, [
+    classifiedBatches,
+    reportType,
+    reportSupplier,
+    reportFrom,
+    reportTo,
+  ]);
+
+  const reportSummary = useMemo(() => {
+    return reportBatches.reduce(
+      (summary, batch) => ({
+        count: summary.count + 1,
+        quantity: summary.quantity + batch.quantity,
+        value: summary.value + batch.stockValue,
+      }),
+      { count: 0, quantity: 0, value: 0 }
+    );
+  }, [reportBatches]);
+
+  // Batch details data
+  const detailBatch = useMemo(
+    () =>
+      selectedBatchId
+        ? classifiedBatches.find((batch) => batch.id === selectedBatchId) ||
+          null
+        : null,
+    [classifiedBatches, selectedBatchId]
+  );
+
+  useEffect(() => {
+    if (!selectedBatchId) return;
+    let active = true;
+
+    supabase
+      .from("stock_movements")
+      .select("*")
+      .eq("batch_id", selectedBatchId)
+      .order("created_at", { ascending: false })
+      .then(({ data, error }) => {
+        if (!active) return;
+        if (error) {
+          setDetailMovementsError(
+            error.message || "Could not load stock movements."
+          );
+          setDetailMovements([]);
+        } else {
+          setDetailMovements(data || []);
+        }
+        setDetailMovementsLoading(false);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setDetailMovementsError(
+          err?.message || "Could not load stock movements."
+        );
+        setDetailMovements([]);
+        setDetailMovementsLoading(false);
       });
 
-      showMsg("Batch quarantined successfully.", "success");
-      setQuarantineBatchId(null);
-      setQuarantineQty("");
-      // Refresh data
-      window.location.reload();
-    } catch (err) {
-      showMsg(err.message || "Failed to quarantine batch.", "error");
-    } finally {
-      setActionLoading(false);
+    return () => {
+      active = false;
+    };
+  }, [selectedBatchId, reloadTick]);
+
+  const openBatchDetails = (batch) => {
+    setDetailMovements([]);
+    setDetailMovementsError("");
+    setDetailMovementsLoading(true);
+    setSelectedBatchId(batch.id);
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
     }
   };
 
-  const handleDispose = async (e) => {
-    e.preventDefault();
-    if (!disposeBatchId || !disposeQty) return;
-    setActionLoading(true);
-    try {
-      const qty = Number(disposeQty);
-      const batch = batches.find(b => b.id === disposeBatchId);
-      if (!batch || qty > Number(batch.quantity_on_hand)) {
-        showMsg("Invalid quantity for disposal.", "error");
-        return;
-      }
-
-      const { error: moveError } = await supabase
-        .from("stock_movements")
-        .insert({
-          batch_id: disposeBatchId,
-          movement_type: "expired",
-          quantity: qty,
-          notes: "Expired stock disposed",
-          created_by: profile?.id,
-        });
-      if (moveError) throw moveError;
-
-      const { error: updError } = await supabase
-        .from("product_batches")
-        .update({ quantity_on_hand: Number(batch.quantity_on_hand) - qty })
-        .eq("id", disposeBatchId);
-      if (updError) throw updError;
-
-      await supabase.from("expiry_action_log").insert({
-        batch_id: disposeBatchId,
-        action_type: "disposed",
-        quantity_affected: qty,
-        notes: "Expired stock disposed",
-        performed_by: profile?.id,
-      });
-
-      showMsg("Batch disposal recorded.", "success");
-      setDisposeBatchId(null);
-      setDisposeQty("");
-      window.location.reload();
-    } catch (err) {
-      showMsg(err.message || "Failed to record disposal.", "error");
-    } finally {
-      setActionLoading(false);
-    }
+  const closeBatchDetails = () => {
+    setSelectedBatchId(null);
+    setDetailMovements([]);
+    setDetailMovementsError("");
+    setDetailMovementsLoading(false);
   };
 
-  const handleReturn = async (e) => {
-    e.preventDefault();
-    if (!returnBatchId || !returnQty) return;
-    setActionLoading(true);
-    try {
-      const qty = Number(returnQty);
-      const batch = batches.find(b => b.id === returnBatchId);
-      if (!batch || qty > Number(batch.quantity_on_hand)) {
-        showMsg("Invalid quantity for return.", "error");
-        return;
-      }
-
-      const { error: moveError } = await supabase
-        .from("stock_movements")
-        .insert({
-          batch_id: returnBatchId,
-          movement_type: "return",
-          quantity: qty,
-          notes: "Returned to supplier due to expiry",
-          created_by: profile?.id,
-        });
-      if (moveError) throw moveError;
-
-      const { error: updError } = await supabase
-        .from("product_batches")
-        .update({ quantity_on_hand: Number(batch.quantity_on_hand) - qty })
-        .eq("id", returnBatchId);
-      if (updError) throw updError;
-
-      await supabase.from("expiry_action_log").insert({
-        batch_id: returnBatchId,
-        action_type: "returned_to_supplier",
-        quantity_affected: qty,
-        notes: "Returned to supplier due to expiry",
-        performed_by: profile?.id,
-      });
-
-      showMsg("Supplier return recorded.", "success");
-      setReturnBatchId(null);
-      setReturnQty("");
-      window.location.reload();
-    } catch (err) {
-      showMsg(err.message || "Failed to record return.", "error");
-    } finally {
-      setActionLoading(false);
-    }
+  const clearFilters = () => {
+    setSearchTerm("");
+    setStatusFilter("all");
+    setSupplierFilter("all");
+    setExpiryFrom("");
+    setExpiryTo("");
+    setSortBy("expiry_asc");
+    setCurrentPage(1);
   };
 
-  // CSV Export
-  const handleExportCSV = () => {
-    const headers = ["Medicine", "Generic Name", "Batch Number", "Quantity", "Expiry Date", "Days Remaining", "Supplier", "Unit Cost", "Est. Value", "Status"];
-    const rows = filteredBatches.map(b => {
-      const product = b.product;
-      const cls = b.classification;
-      return [
-        product?.generic_name || "Unknown",
-        product?.generic_name || "",
-        b.batch_number || "-",
-        b.quantity_on_hand || 0,
-        b.expiry_date || "-",
-        cls.days !== null ? cls.days : "-",
-        b.supplier || "-",
-        currency(b.unit_cost || 0),
-        currency(b.stockValue || 0),
-        cls.label,
-      ];
+  const openAction = (type, batch) => {
+    if (!isManager) {
+      showMsg("Only managers can record expiry actions.", "error");
+      return;
+    }
+    setActionModal({
+      type,
+      batchId: batch.id,
+      quantity: String(batch.quantity),
+      notes: "",
+      reference: "",
     });
-
-    const csvContent = [
-      headers.join(","),
-      ...rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(",")),
-    ].join("\n");
-
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.setAttribute("href", url);
-    link.setAttribute("download", `expiry-report-${new Date().toISOString().split("T")[0]}.csv`);
-    link.style.visibility = "hidden";
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    showMsg("Report exported to CSV.", "success");
   };
 
-  // Get batch movements
-  const getBatchMovements = (batchId) => {
-    return (movements || [])
-      .filter(m => m.batch_id === batchId)
-      .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+  const closeActionModal = () => {
+    if (submitting) return;
+    setActionModal(null);
   };
 
-  // Profile placeholder - passed from App, but we need it for created_by
-  // We'll use auth user id from session if available, otherwise skip
-  const { data: session } = supabase.auth.getSession(); // Not reactive, but acceptable for this context
+  const handleConfirmAction = async (event) => {
+    event.preventDefault();
+    if (!actionModal) return;
 
-  return (
-    <div className="px-8 py-8 max-w-7xl mx-auto space-y-8">
-      {message.text && (
-        <div
-          className={`p-4 rounded-xl text-sm font-medium ${
-            message.type === "success"
-              ? "bg-green-50 border border-green-100 text-green-700"
-              : message.type === "error"
-                ? "bg-red-50 border border-red-100 text-red-700"
-                : "bg-blue-50 border border-blue-100 text-blue-700"
-          }`}
+    const batch = classifiedBatches.find(
+      (item) => item.id === actionModal.batchId
+    );
+    if (!batch) {
+      showMsg("This batch could not be found. Refresh and try again.", "error");
+      return;
+    }
+    if (!isManager) {
+      showMsg("Only managers can record expiry actions.", "error");
+      return;
+    }
+    if (!userId) {
+      showMsg(
+        "Your user session could not be verified. Sign in again and retry.",
+        "error"
+      );
+      return;
+    }
+
+    const type = actionModal.type;
+    const available = batch.quantity;
+    const qty =
+      type === "quarantine" ? available : Number(actionModal.quantity);
+
+    if (!Number.isInteger(qty) || qty <= 0) {
+      showMsg("Enter a whole quantity of 1 or more.", "error");
+      return;
+    }
+    if (qty > available) {
+      showMsg(
+        `Quantity cannot be more than the ${available} unit(s) on hand.`,
+        "error"
+      );
+      return;
+    }
+    if (type === "return" && !(batch.supplier || "").trim()) {
+      showMsg(
+        "This batch has no supplier recorded. Add a supplier before recording a return.",
+        "error"
+      );
+      return;
+    }
+
+    const notes = (actionModal.notes || "").trim();
+    const reference = (actionModal.reference || "").trim();
+
+    setSubmitting(true);
+    try {
+      if (type === "quarantine") {
+        const movementNote =
+          notes || "Batch marked as quarantined due to expiry";
+        const { error: movementError } = await supabase
+          .from("stock_movements")
+          .insert({
+            batch_id: batch.id,
+            movement_type: "quarantined",
+            quantity: qty,
+            reference_number: reference || null,
+            notes: movementNote,
+            created_by: userId,
+          });
+        if (movementError) throw movementError;
+
+        const { error: updateError } = await supabase
+          .from("product_batches")
+          .update({
+            stock_status: "quarantined",
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", batch.id);
+        if (updateError) throw updateError;
+
+        const { error: logError } = await supabase
+          .from("expiry_action_log")
+          .insert({
+            batch_id: batch.id,
+            action_type: "quarantined",
+            quantity_affected: qty,
+            notes: movementNote,
+            performed_by: userId,
+          });
+        if (logError) throw logError;
+      } else {
+        const movementType = type === "dispose" ? "expired" : "return";
+        const actionType =
+          type === "dispose" ? "disposed" : "returned_to_supplier";
+        const defaultNote =
+          type === "dispose"
+            ? "Expired stock disposed"
+            : "Expired stock returned to supplier";
+        const movementNote = notes
+          ? `${defaultNote} · ${notes}`
+          : defaultNote;
+
+        const { error: movementError } = await supabase
+          .from("stock_movements")
+          .insert({
+            batch_id: batch.id,
+            movement_type: movementType,
+            quantity: qty,
+            reference_number: reference || null,
+            notes: movementNote,
+            created_by: userId,
+          });
+        if (movementError) throw movementError;
+
+        const { error: updateError } = await supabase
+          .from("product_batches")
+          .update({
+            quantity_on_hand: available - qty,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", batch.id);
+        if (updateError) throw updateError;
+
+        const { error: logError } = await supabase
+          .from("expiry_action_log")
+          .insert({
+            batch_id: batch.id,
+            action_type: actionType,
+            quantity_affected: qty,
+            notes: movementNote,
+            performed_by: userId,
+          });
+        if (logError) throw logError;
+      }
+
+      const successText =
+        type === "quarantine"
+          ? "Batch marked as quarantined. It is excluded from usable stock."
+          : type === "dispose"
+            ? "Disposal recorded. The batch record and movement history are preserved."
+            : "Supplier return recorded. The batch record and movement history are preserved.";
+
+      setActionModal(null);
+      showMsg(successText, "success");
+      setReloadTick((tick) => tick + 1);
+      await loadData({ silent: true });
+    } catch (err) {
+      console.error("Expiry action error:", err);
+      let errorText = err.message || "Could not record the expiry action.";
+      if (/check constraint|schema cache|stock_status|column/i.test(errorText)) {
+        errorText +=
+          " Apply supabase/006_expiry_module_upgrade.sql in Supabase, then try again.";
+      }
+      showMsg(errorText, "error");
+      await loadData({ silent: true });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const exportBatchesToCsv = (list, filenamePart, label) => {
+    const headers = [
+      "Medicine Name",
+      "Generic Name",
+      "Brand Name",
+      "Strength",
+      "Batch Number",
+      "Available Quantity",
+      "Manufacturing Date",
+      "Expiry Date",
+      "Days Remaining",
+      "Supplier",
+      "Unit Cost",
+      "Estimated Stock Value",
+      "Expiry Status",
+      "Stock Status",
+    ];
+    const rows = list.map((batch) => [
+      batch.medicineName,
+      batch.genericName,
+      batch.brandName,
+      batch.product?.strength || "",
+      batch.batch_number || "",
+      batch.quantity,
+      batch.manufacturing_date || "",
+      batch.expiry_date || "",
+      batch.classification.days === null ? "" : batch.classification.days,
+      batch.supplier || "",
+      batch.unitCost.toFixed(2),
+      batch.stockValue.toFixed(2),
+      batch.classification.label,
+      batch.isQuarantined ? "Quarantined" : "Available",
+    ]);
+
+    const datePart = new Date().toISOString().slice(0, 10);
+    downloadCsv(
+      `pharmatrack-expiry-${filenamePart}-${datePart}.csv`,
+      headers,
+      rows
+    );
+    showMsg(`Exported ${list.length} ${label} to CSV.`, "success");
+  };
+
+  const handleExportFiltered = () => {
+    if (filteredBatches.length === 0) {
+      showMsg("There are no batches to export with the current filters.", "info");
+      return;
+    }
+    exportBatchesToCsv(filteredBatches, "filtered-batches", "batch record(s)");
+  };
+
+  const handleExportReport = () => {
+    if (reportBatches.length === 0) {
+      showMsg("There are no records to export for this report.", "info");
+      return;
+    }
+    exportBatchesToCsv(
+      reportBatches,
+      `report-${reportType}`,
+      "report record(s)"
+    );
+  };
+
+  const messageBanner = message.text ? (
+    <div
+      className={`flex items-start gap-3 rounded-xl border p-4 text-sm font-medium ${
+        message.type === "success"
+          ? "border-green-200 bg-green-50 text-green-700"
+          : message.type === "error"
+            ? "border-red-200 bg-red-50 text-red-700"
+            : "border-blue-200 bg-blue-50 text-blue-700"
+      }`}
+      role="status"
+    >
+      {message.type === "success" ? (
+        <CheckCircle2 size={18} className="mt-0.5 flex-shrink-0" />
+      ) : message.type === "error" ? (
+        <AlertTriangle size={18} className="mt-0.5 flex-shrink-0" />
+      ) : (
+        <Info size={18} className="mt-0.5 flex-shrink-0" />
+      )}
+      <span className="min-w-0 break-words">{message.text}</span>
+      <button
+        type="button"
+        onClick={() => setMessage({ text: "", type: "info" })}
+        className="ml-auto flex-shrink-0 opacity-70 transition-opacity hover:opacity-100"
+        aria-label="Dismiss message"
+      >
+        <X size={16} />
+      </button>
+    </div>
+  ) : null;
+
+  // ---------- Batch details view ----------
+  if (selectedBatchId && detailBatch) {
+    const status = detailBatch.classification;
+    const detailActionLogs = actionLogs.filter(
+      (log) => log.batch_id === detailBatch.id
+    );
+
+    return (
+      <div className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+        {messageBanner}
+
+        <button
+          type="button"
+          onClick={closeBatchDetails}
+          className={SECONDARY_BUTTON}
         >
-          {message.text}
-        </div>
-      )}
+          <ArrowLeft size={16} /> Back to Expiry Tracking
+        </button>
 
-      {error && (
-        <div className="p-4 rounded-xl bg-red-50 border border-red-100 text-red-700 text-sm">
-          {error}
-        </div>
-      )}
-
-      {/* Page Header */}
-      <div className="flex items-center justify-between">
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-widest text-[#0d7c78] mb-2">
-            Pharmacy Supply Chain
-          </p>
-          <h1 className="text-3xl font-bold text-gray-900 tracking-tight">Expiry Tracking</h1>
-          <p className="text-gray-500 text-sm mt-1">
-            Monitor medicine expiry dates, manage at-risk stock, and generate compliance reports.
-          </p>
-        </div>
-        <div className="flex gap-3">
-          <button
-            onClick={handleExportCSV}
-            className="flex items-center gap-2 btn-primary px-4 py-2 text-sm"
-            disabled={loading}
-          >
-            <DownloadIcon size={16} /> Export CSV
-          </button>
-          <button
-            onClick={() => window.location.reload()}
-            className="btn-ghost px-4 py-2 text-sm text-[#0d7c78] hover:bg-[#f8fafc] rounded-xl"
-          >
-            <Clock size={16} className="mr-2" /> Refresh
-          </button>
-        </div>
-      </div>
-
-      {loading ? (
-        <div className="h-96 flex items-center justify-center">
-          <div className="flex flex-col items-center gap-3">
-            <div className="w-8 h-8 border-4 border-[#0d7c78] border-t-transparent rounded-full animate-spin" />
-            <p className="text-gray-500 text-sm">Loading expiry data...</p>
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+          <div className="min-w-0">
+            <p className="mb-1 text-xs font-semibold uppercase tracking-widest text-[#0d7c78]">
+              Batch Details
+            </p>
+            <h1 className="break-words text-2xl font-bold tracking-tight text-gray-900 sm:text-3xl">
+              {detailBatch.medicineName}
+            </h1>
+            <p className="mt-1 text-sm text-gray-500">
+              {detailBatch.genericName
+                ? `Generic: ${detailBatch.genericName}`
+                : "Generic name not recorded"}{" "}
+              · Batch {detailBatch.batch_number || "-"}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusBadge status={status} />
+            {detailBatch.isQuarantined && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-amber-700">
+                <ShieldAlert size={12} /> Quarantined
+              </span>
+            )}
           </div>
         </div>
-      ) : (
-        <>
-          {/* Overview Dashboard */}
-          <section>
-            <h2 className="text-lg font-bold text-gray-900 mb-6">Expiry Overview</h2>
-            <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-6 gap-4 mb-8">
-              {stats.map((stat) => {
-                const Icon = stat.icon;
-                return (
-                  <div key={stat.title} className="stat-card">
-                    <div className="flex items-center justify-between mb-4">
-                      <div>
-                        <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider">{stat.title}</p>
-                        <p className="text-xs text-gray-500 mt-1">{stat.subtitle}</p>
-                      </div>
-                      <div className={`w-10 h-10 rounded-xl flex items-center justify-center shadow-sm ${stat.color}`}>
-                        <Icon size={18} />
-                      </div>
-                    </div>
-                    <h2 className="text-2xl font-bold text-gray-900">{stat.value}</h2>
-                  </div>
-                );
-              })}
+
+        {status.key === "expired" && (
+          <div className="alert-strip alert-error">
+            <AlertTriangle size={18} className="mt-0.5 flex-shrink-0" />
+            <div className="text-sm">
+              <p className="font-semibold">Expired batch warning</p>
+              <p className="mt-0.5">
+                This batch expired on {formatDateOnly(detailBatch.expiry_date)}{" "}
+                ({formatDaysRemaining(status.days)}). Its quantity is excluded
+                from usable and dispensable stock. The batch record is kept for
+                history and must be handled with a confirmed action.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {detailBatch.isQuarantined && status.key !== "expired" && (
+          <div className="alert-strip alert-warning">
+            <ShieldAlert size={18} className="mt-0.5 flex-shrink-0" />
+            <div className="text-sm">
+              <p className="font-semibold">Batch is quarantined</p>
+              <p className="mt-0.5">
+                This batch is excluded from usable stock until it is released.
+              </p>
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+          <section className="card lg:col-span-2">
+            <h2 className="mb-4 flex items-center gap-2 text-base font-bold text-gray-900">
+              <Package size={18} className="text-[#0d7c78]" /> Medicine and
+              batch information
+            </h2>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <DetailField label="Medicine name">
+                {detailBatch.medicineName}
+              </DetailField>
+              <DetailField label="Generic name">
+                {detailBatch.genericName || "Not recorded"}
+              </DetailField>
+              <DetailField label="Brand name">
+                {detailBatch.brandName || "Not recorded"}
+              </DetailField>
+              <DetailField label="Strength / dosage form">
+                {[detailBatch.product?.strength, detailBatch.product?.dosage_form]
+                  .filter(Boolean)
+                  .join(" · ") || "Not recorded"}
+              </DetailField>
+              <DetailField label="Batch number">
+                <span className="font-mono">
+                  {detailBatch.batch_number || "-"}
+                </span>
+              </DetailField>
+              <DetailField label="Quantity on hand">
+                {detailBatch.quantity.toLocaleString()} unit
+                {detailBatch.quantity === 1 ? "" : "s"}
+                {(status.key === "expired" || detailBatch.isQuarantined) && (
+                  <span className="mt-1 block text-xs font-medium text-red-600">
+                    Not dispensable
+                  </span>
+                )}
+              </DetailField>
+              <DetailField label="Manufacturing date">
+                {formatDateOnly(detailBatch.manufacturing_date)}
+              </DetailField>
+              <DetailField label="Expiry date">
+                {formatDateOnly(detailBatch.expiry_date)}
+              </DetailField>
+              <DetailField label="Supplier">
+                {detailBatch.supplier || "Not recorded"}
+              </DetailField>
+              <DetailField label="Unit cost">
+                {formatCurrency(detailBatch.unitCost)}
+              </DetailField>
+              <DetailField label="Estimated stock value">
+                {formatCurrency(detailBatch.stockValue)}
+                <span className="mt-1 block text-xs font-normal text-gray-500">
+                  Estimated inventory cost (quantity × unit cost)
+                </span>
+              </DetailField>
+              <DetailField label="Current status">
+                <StatusBadge status={status} />
+              </DetailField>
+              <DetailField label="Days remaining">
+                <span
+                  className={
+                    status.days !== null && status.days < 0
+                      ? "text-red-600"
+                      : status.days !== null && status.days <= 30
+                        ? "text-orange-600"
+                        : "text-gray-900"
+                  }
+                >
+                  {formatDaysRemaining(status.days)}
+                </span>
+              </DetailField>
+              <DetailField label="Stock status">
+                {detailBatch.isQuarantined ? "Quarantined" : "Available"}
+              </DetailField>
             </div>
           </section>
 
-          {/* Expiry Alert Centre */}
-          <section>
-            <div className="flex items-center justify-between mb-6">
-              <div>
-                <h2 className="text-lg font-bold text-gray-900 flex items-center gap-2">
-                  <ShieldAlert size={20} className="text-[#0d7c78]" />
-                  Expiry Alert Centre
-                </h2>
-                <p className="text-sm text-gray-500 mt-1">
-                  Batches requiring attention based on configured thresholds.
-                </p>
+          <section className="space-y-4">
+            <div className="card">
+              <h2 className="mb-3 flex items-center gap-2 text-base font-bold text-gray-900">
+                <Clock size={18} className="text-[#0d7c78]" /> Expiry summary
+              </h2>
+              <div className="space-y-3 text-sm">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-gray-500">Status</span>
+                  <StatusBadge status={status} />
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-gray-500">Days remaining</span>
+                  <span className="font-semibold text-gray-900">
+                    {formatDaysRemaining(status.days)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-gray-500">Estimated value</span>
+                  <span className="font-semibold text-gray-900">
+                    {formatCurrency(detailBatch.stockValue)}
+                  </span>
+                </div>
               </div>
-              <span className={`px-3 py-1 rounded-full text-xs font-semibold ${
-                alerts.length > 0 ? "bg-red-100 text-red-700" : "bg-green-100 text-green-700"
-              }`}>
-                {alerts.length} active alert{alerts.length !== 1 ? "s" : ""}
-              </span>
+              <p className="mt-3 border-t border-[#e2e8f0] pt-3 text-xs text-gray-500">
+                Estimated values are inventory cost values, not confirmed
+                financial losses.
+              </p>
             </div>
 
-            {alerts.length === 0 ? (
-              <div className="h-64 flex flex-col items-center justify-center text-center border border-dashed border-[#e2e8f0] rounded-2xl">
-                <ShieldAlert size={48} className="mx-auto mb-4 text-gray-300" />
-                <p className="text-gray-400 text-sm font-medium">No active expiry alerts.</p>
+            {status.key === "expired" && detailBatch.quantity > 0 && (
+              <div className="card space-y-2">
+                <h3 className="text-sm font-bold text-gray-900">
+                  Expired stock actions
+                </h3>
+                {isManager ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => openAction("quarantine", detailBatch)}
+                      disabled={detailBatch.isQuarantined}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl border border-amber-200 px-4 py-2.5 text-sm font-semibold text-amber-700 transition-colors hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <ShieldAlert size={16} />
+                      {detailBatch.isQuarantined
+                        ? "Already quarantined"
+                        : "Mark as quarantined"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openAction("dispose", detailBatch)}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl border border-red-200 px-4 py-2.5 text-sm font-semibold text-red-700 transition-colors hover:bg-red-50"
+                    >
+                      <Trash2 size={16} /> Record disposal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openAction("return", detailBatch)}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl border border-blue-200 px-4 py-2.5 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-50"
+                    >
+                      <Undo2 size={16} /> Record supplier return
+                    </button>
+                  </>
+                ) : (
+                  <p className="rounded-lg bg-[#f8fafc] p-3 text-xs text-gray-500">
+                    Manager access is required to quarantine, dispose or return
+                    expired stock.
+                  </p>
+                )}
+              </div>
+            )}
+          </section>
+        </div>
+
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+          <section className="card lg:col-span-2">
+            <h2 className="mb-1 flex items-center gap-2 text-base font-bold text-gray-900">
+              <ClipboardList size={18} className="text-[#0d7c78]" /> Related
+              stock movements
+            </h2>
+            <p className="mb-4 text-xs text-gray-500">
+              Complete movement history for this batch.
+            </p>
+
+            {detailMovementsLoading ? (
+              <div className="flex items-center justify-center gap-2 py-10 text-sm text-gray-500">
+                <Loader2 size={18} className="animate-spin text-[#0d7c78]" />
+                Loading stock movements...
+              </div>
+            ) : detailMovementsError ? (
+              <div className="alert-strip alert-error text-sm">
+                <AlertTriangle size={18} className="mt-0.5 flex-shrink-0" />
+                <span className="break-words">{detailMovementsError}</span>
+              </div>
+            ) : detailMovements.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-[#e2e8f0] py-10 text-center">
+                <ClipboardList
+                  size={36}
+                  className="mx-auto mb-2 text-gray-300"
+                />
+                <p className="text-sm text-gray-500">
+                  No stock movements recorded for this batch.
+                </p>
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <div className="overflow-x-auto rounded-xl border border-[#e2e8f0]">
                 <table className="table w-full">
                   <thead>
                     <tr>
-                      <th>Medicine</th>
-                      <th>Batch</th>
-                      <th>Expiry Date</th>
-                      <th>Qty</th>
-                      <th>Alert Level</th>
-                      <th>Action</th>
+                      <th>Date</th>
+                      <th>Type</th>
+                      <th>Quantity</th>
+                      <th>Reference</th>
+                      <th>Notes</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {alerts.map(alert => (
-                      <tr key={alert.id} className="hover:bg-[#f8fafc]">
-                        <td>
-                          <p className="text-sm font-medium text-gray-900">{alert.medicine}</p>
+                    {detailMovements.map((movement) => (
+                      <tr key={movement.id} className="hover:bg-[#f8fafc]">
+                        <td className="text-gray-600">
+                          {movement.created_at
+                            ? new Date(movement.created_at).toLocaleString()
+                            : "-"}
                         </td>
                         <td>
-                          <p className="text-sm text-gray-900 font-mono">{alert.batchNumber}</p>
-                        </td>
-                        <td>
-                          <p className="text-sm text-gray-600">{formatDateOnly(alert.expiryDate)}</p>
-                        </td>
-                        <td>
-                          <p className="text-sm font-medium text-gray-900">{alert.quantity}</p>
-                        </td>
-                        <td>
-                          <span className={`px-2 py-1 rounded text-xs font-medium ${
-                            alert.level === "error" ? "bg-red-100 text-red-700" : alert.level === "warning" ? "bg-amber-100 text-amber-700" : "bg-blue-100 text-blue-700"
-                          }`}>
-                            {alert.label}
+                          <span className="rounded-full border border-[#e2e8f0] bg-[#f8fafc] px-2.5 py-1 text-xs font-medium text-gray-700">
+                            {MOVEMENT_LABELS[movement.movement_type] ||
+                              movement.movement_type ||
+                              "-"}
                           </span>
                         </td>
-                        <td>
-                          <button
-                            onClick={() => setSelectedBatch(batches.find(b => b.batch_number === alert.batchNumber))}
-                            className="text-xs text-[#0d7c78] hover:underline"
-                          >
-                            View
-                          </button>
+                        <td className="font-semibold text-gray-900">
+                          {Number(movement.quantity || 0).toLocaleString()}
+                        </td>
+                        <td className="font-mono text-xs text-gray-600">
+                          {movement.reference_number || "-"}
+                        </td>
+                        <td className="max-w-xs truncate text-gray-600">
+                          {movement.notes || "-"}
                         </td>
                       </tr>
                     ))}
@@ -680,673 +1265,1206 @@ function ExpiryTracking({ role }) {
             )}
           </section>
 
-          {/* Monitoring Table */}
-          <section>
-            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 mb-6">
-              <div>
-                <h2 className="text-lg font-bold text-gray-900">Batch Monitoring</h2>
-                <p className="text-sm text-gray-500 mt-1">
-                  {filteredBatches.length} batch{filteredBatches.length !== 1 ? "es" : ""} found
+          <section className="card">
+            <h2 className="mb-1 flex items-center gap-2 text-base font-bold text-gray-900">
+              <ShieldAlert size={18} className="text-[#0d7c78]" /> Expiry action
+              log
+            </h2>
+            <p className="mb-4 text-xs text-gray-500">
+              Confirmed quarantine, disposal and return actions.
+            </p>
+            {detailActionLogs.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-[#e2e8f0] py-8 text-center">
+                <p className="text-sm text-gray-500">
+                  No expiry actions recorded yet.
                 </p>
               </div>
+            ) : (
+              <div className="space-y-3">
+                {detailActionLogs.map((log) => (
+                  <div
+                    key={log.id}
+                    className="rounded-xl border border-[#e2e8f0] bg-[#f8fafc] p-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="text-xs font-semibold text-gray-900">
+                        {ACTION_LABELS[log.action_type] || log.action_type}
+                      </p>
+                      <span className="flex-shrink-0 text-[10px] text-gray-500">
+                        {log.performed_at
+                          ? new Date(log.performed_at).toLocaleDateString()
+                          : ""}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs text-gray-600">
+                      {Number(log.quantity_affected || 0).toLocaleString()}{" "}
+                      unit(s)
+                    </p>
+                    {log.notes && (
+                      <p className="mt-1 break-words text-xs text-gray-500">
+                        {log.notes}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
 
-              <div className="flex gap-3 w-full lg:w-auto">
-                <div className="relative flex-1 max-w-sm">
-                  <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+        {actionModal && renderActionModal()}
+      </div>
+    );
+  }
+
+  // ---------- Main overview ----------
+  function renderActionModal() {
+    if (!actionModal) return null;
+    const batch = classifiedBatches.find(
+      (item) => item.id === actionModal.batchId
+    );
+    if (!batch) return null;
+    const copy = ACTION_COPY[actionModal.type];
+    const Icon = copy.icon;
+    const isQuarantine = actionModal.type === "quarantine";
+
+    return (
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-label={copy.title}
+      >
+        <div
+          className="absolute inset-0 bg-black/60 backdrop-blur-sm"
+          onClick={closeActionModal}
+        />
+        <div className="relative w-full max-w-md rounded-2xl border border-[#e2e8f0] bg-white p-5 shadow-2xl sm:p-6">
+          <div className="mb-4 flex items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div
+                className={`flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-xl ${copy.iconClass}`}
+              >
+                <Icon size={19} />
+              </div>
+              <div>
+                <h3 className="text-lg font-bold text-gray-900">
+                  {copy.title}
+                </h3>
+                <p className="mt-0.5 text-xs text-gray-500">
+                  {batch.medicineName} · Batch {batch.batch_number || "-"}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={closeActionModal}
+              className="rounded-lg p-1 text-gray-400 hover:bg-[#f8fafc] hover:text-gray-700"
+              aria-label="Close"
+            >
+              <X size={18} />
+            </button>
+          </div>
+
+          <form onSubmit={handleConfirmAction} className="space-y-4">
+            {isQuarantine ? (
+              <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                Confirm quarantine of all{" "}
+                <span className="font-semibold">
+                  {batch.quantity.toLocaleString()} unit(s)
+                </span>{" "}
+                in this batch. The batch is marked as quarantined and excluded
+                from usable stock. The batch record is not deleted.
+              </p>
+            ) : (
+              <p
+                className={`rounded-xl border p-3 text-sm ${
+                  actionModal.type === "dispose"
+                    ? "border-red-200 bg-red-50 text-red-800"
+                    : "border-blue-200 bg-blue-50 text-blue-800"
+                }`}
+              >
+                {actionModal.type === "dispose"
+                  ? "This records disposal of expired stock. The batch record and all stock movement history stay in the system. This action cannot be undone."
+                  : "This records a return of expired stock to the supplier. The batch record and all stock movement history stay in the system."}
+                {actionModal.type === "return" &&
+                  !(batch.supplier || "").trim() && (
+                    <span className="mt-2 block font-semibold text-red-700">
+                      No supplier is recorded for this batch. Add a supplier
+                      first, or record disposal instead.
+                    </span>
+                  )}
+              </p>
+            )}
+
+            {!isQuarantine && (
+              <div>
+                <label
+                  htmlFor="action-quantity"
+                  className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-gray-500"
+                >
+                  Quantity ({batch.quantity.toLocaleString()} on hand)
+                </label>
+                <input
+                  id="action-quantity"
+                  type="number"
+                  min="1"
+                  max={batch.quantity}
+                  step="1"
+                  required
+                  value={actionModal.quantity}
+                  onChange={(event) =>
+                    setActionModal({
+                      ...actionModal,
+                      quantity: event.target.value,
+                    })
+                  }
+                  className="input-field"
+                />
+              </div>
+            )}
+
+            <div>
+              <label
+                htmlFor="action-reference"
+                className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-gray-500"
+              >
+                Reference number (optional)
+              </label>
+              <input
+                id="action-reference"
+                type="text"
+                value={actionModal.reference}
+                onChange={(event) =>
+                  setActionModal({
+                    ...actionModal,
+                    reference: event.target.value,
+                  })
+                }
+                placeholder={
+                  isQuarantine
+                    ? "e.g. quarantine note number"
+                    : actionModal.type === "dispose"
+                      ? "e.g. disposal certificate number"
+                      : "e.g. supplier return note number"
+                }
+                className="input-field"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="action-notes"
+                className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-gray-500"
+              >
+                Notes (optional)
+              </label>
+              <textarea
+                id="action-notes"
+                rows={3}
+                value={actionModal.notes}
+                onChange={(event) =>
+                  setActionModal({ ...actionModal, notes: event.target.value })
+                }
+                placeholder="Add details about this action"
+                className="input-field resize-none"
+              />
+            </div>
+
+            <div className="flex flex-col-reverse gap-3 pt-2 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                onClick={closeActionModal}
+                disabled={submitting}
+                className={SECONDARY_BUTTON}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={submitting}
+                className={copy.confirmClass}
+              >
+                {submitting ? (
+                  <>
+                    <Loader2 size={16} className="animate-spin" /> Processing...
+                  </>
+                ) : (
+                  copy.confirmLabel
+                )}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mx-auto max-w-7xl space-y-8 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+      {messageBanner}
+
+      {/* Page header */}
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <p className="mb-1 text-xs font-semibold uppercase tracking-widest text-[#0d7c78]">
+            Pharmacy Supply Chain
+          </p>
+          <h1 className="text-2xl font-bold tracking-tight text-gray-900 sm:text-3xl">
+            Expiry Tracking
+          </h1>
+          <p className="mt-1 max-w-2xl text-sm text-gray-500">
+            Monitor medicine expiry dates, manage expired and at-risk stock,
+            review alerts, and generate expiry reports.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2 sm:gap-3">
+          <button
+            type="button"
+            onClick={handleExportFiltered}
+            disabled={loading || filteredBatches.length === 0}
+            className={SECONDARY_BUTTON}
+          >
+            <Download size={16} /> Export CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => loadData()}
+            disabled={loading}
+            className={PRIMARY_BUTTON}
+          >
+            {loading ? (
+              <Loader2 size={16} className="animate-spin" />
+            ) : (
+              <RefreshCw size={16} />
+            )}
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="flex h-96 items-center justify-center">
+          <div className="flex flex-col items-center gap-3">
+            <div className="h-9 w-9 animate-spin rounded-full border-4 border-[#0d7c78] border-t-transparent" />
+            <p className="text-sm text-gray-500">Loading expiry data...</p>
+          </div>
+        </div>
+      ) : loadError ? (
+        <div className="rounded-2xl border border-red-200 bg-red-50 p-6 text-center">
+          <AlertTriangle size={40} className="mx-auto mb-3 text-red-500" />
+          <h2 className="text-lg font-bold text-red-800">
+            Could not load expiry tracking data
+          </h2>
+          <p className="mx-auto mt-1 max-w-lg break-words text-sm text-red-700">
+            {loadError}
+          </p>
+          <button
+            type="button"
+            onClick={() => loadData()}
+            className={`${PRIMARY_BUTTON} mt-4`}
+          >
+            <RefreshCw size={16} /> Try again
+          </button>
+        </div>
+      ) : (
+        <>
+          {/* 1. Expiry Overview Dashboard */}
+          <section>
+            <div className="mb-4 flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+              <div>
+                <h2 className="text-lg font-bold text-gray-900">
+                  Expiry overview
+                </h2>
+                <p className="text-sm text-gray-500">
+                  Live figures from current batch records. Each batch is counted
+                  once in the at-risk totals.
+                </p>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+              {cards.map((card) => (
+                <SummaryCard key={card.title} {...card} />
+              ))}
+            </div>
+            <p className="mt-3 flex items-start gap-2 text-xs text-gray-500">
+              <Info size={14} className="mt-0.5 flex-shrink-0" />
+              Estimated values use remaining batch quantity × unit cost. These
+              are estimated inventory cost values, not confirmed financial
+              losses.
+            </p>
+          </section>
+
+          {/* 2. Expiry Alert Centre */}
+          <section>
+            <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="flex items-center gap-2 text-lg font-bold text-gray-900">
+                  <ShieldAlert size={20} className="text-[#0d7c78]" /> Expiry
+                  alert centre
+                </h2>
+                <p className="mt-1 text-sm text-gray-500">
+                  Batches approaching expiry, needing urgent attention, or
+                  already expired. Thresholds:{" "}
+                  {thresholds
+                    .slice()
+                    .sort((a, b) => b - a)
+                    .map((threshold) =>
+                      threshold === 0 ? "on expiry" : `${threshold} days`
+                    )
+                    .join(", ")}
+                  .
+                </p>
+              </div>
+              <span
+                className={`inline-flex w-fit items-center rounded-full px-3 py-1 text-xs font-semibold ${
+                  alerts.length > 0
+                    ? "bg-red-100 text-red-700"
+                    : "bg-green-100 text-green-700"
+                }`}
+              >
+                {alerts.length} active alert{alerts.length === 1 ? "" : "s"}
+              </span>
+            </div>
+
+            {alerts.length === 0 ? (
+              <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[#e2e8f0] bg-white px-4 py-12 text-center">
+                <ShieldAlert size={44} className="mb-3 text-green-400" />
+                <p className="text-sm font-medium text-gray-600">
+                  No active expiry alerts.
+                </p>
+                <p className="mt-1 text-xs text-gray-400">
+                  No batches with remaining stock have crossed an active alert
+                  threshold.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-hidden rounded-2xl border border-[#e2e8f0] bg-white shadow-sm">
+                <div className="max-h-96 overflow-auto">
+                  <table className="table w-full">
+                    <thead className="sticky top-0 z-10">
+                      <tr>
+                        <th>Medicine</th>
+                        <th>Batch number</th>
+                        <th>Expiry date</th>
+                        <th>Remaining qty</th>
+                        <th>Alert level</th>
+                        <th>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {alerts.map((alert) => (
+                        <tr key={alert.id} className="hover:bg-[#f8fafc]">
+                          <td>
+                            <p className="text-sm font-medium text-gray-900">
+                              {alert.batch.medicineName}
+                            </p>
+                            {alert.batch.genericName && (
+                              <p className="text-xs text-gray-500">
+                                {alert.batch.genericName}
+                              </p>
+                            )}
+                          </td>
+                          <td className="font-mono text-sm text-gray-900">
+                            {alert.batch.batch_number || "-"}
+                          </td>
+                          <td className="text-sm text-gray-600">
+                            {formatDateOnly(alert.batch.expiry_date)}
+                          </td>
+                          <td className="text-sm font-semibold text-gray-900">
+                            {alert.batch.quantity.toLocaleString()}
+                          </td>
+                          <td>
+                            <span
+                              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${
+                                alert.level === "error"
+                                  ? "bg-red-100 text-red-700"
+                                  : alert.level === "warning"
+                                    ? "bg-amber-100 text-amber-700"
+                                    : "bg-blue-100 text-blue-700"
+                              }`}
+                            >
+                              {alert.label}
+                            </span>
+                          </td>
+                          <td>
+                            <button
+                              type="button"
+                              onClick={() => openBatchDetails(alert.batch)}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-[#0d7c78] hover:underline"
+                            >
+                              <Eye size={14} /> View
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* 3. Expiry Monitoring Table */}
+          <section>
+            <div className="mb-4">
+              <h2 className="text-lg font-bold text-gray-900">
+                Batch expiry monitoring
+              </h2>
+              <p className="mt-1 text-sm text-gray-500">
+                Earliest expiry dates are shown first by default.{" "}
+                {filteredBatches.length} batch
+                {filteredBatches.length === 1 ? "" : "es"} found.
+              </p>
+            </div>
+
+            <div className="card mb-4 p-4 sm:p-5">
+              <div className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-gray-500">
+                <SlidersHorizontal size={14} className="text-[#0d7c78]" />
+                Search and filters
+              </div>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+                <div className="relative md:col-span-2 xl:col-span-1">
+                  <Search
+                    size={17}
+                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
+                  />
                   <input
                     type="text"
-                    placeholder="Search medicine or batch number..."
-                    className="input-field pl-10 pr-4"
                     value={searchTerm}
-                    onChange={e => setSearchTerm(e.target.value)}
+                    onChange={(event) => {
+                      setSearchTerm(event.target.value);
+                      setCurrentPage(1);
+                    }}
+                    placeholder="Search medicine or batch number..."
+                    aria-label="Search by medicine name or batch number"
+                    className="input-field pl-10"
                   />
                 </div>
 
                 <select
                   value={statusFilter}
-                  onChange={e => setStatusFilter(e.target.value)}
+                  onChange={(event) => {
+                    setStatusFilter(event.target.value);
+                    setCurrentPage(1);
+                  }}
+                  aria-label="Filter by expiry status"
                   className="select-field"
                 >
-                  <option value="all">All Statuses</option>
+                  <option value="all">All expiry statuses</option>
                   <option value="expired">Expired</option>
-                  <option value="critical">Critical (≤30 days)</option>
-                  <option value="warning">Warning (31-60 days)</option>
-                  <option value="upcoming">Upcoming (61-90 days)</option>
-                  <option value="safe">Safe (>90 days)</option>
+                  <option value="critical">Critical (0–30 days)</option>
+                  <option value="warning">Warning (31–60 days)</option>
+                  <option value="upcoming">Upcoming (61–90 days)</option>
+                  <option value="safe">Safe (over 90 days)</option>
                 </select>
 
                 <select
                   value={supplierFilter}
-                  onChange={e => setSupplierFilter(e.target.value)}
+                  onChange={(event) => {
+                    setSupplierFilter(event.target.value);
+                    setCurrentPage(1);
+                  }}
+                  aria-label="Filter by supplier"
                   className="select-field"
                 >
-                  <option value="all">All Suppliers</option>
-                  {suppliers.map(s => (
-                    <option key={s.id} value={s.name || s.id}>{s.name || "Unknown Supplier"}</option>
+                  <option value="all">All suppliers</option>
+                  {supplierOptions.map((supplier) => (
+                    <option key={supplier} value={supplier}>
+                      {supplier}
+                    </option>
                   ))}
                 </select>
+
+                <select
+                  value={sortBy}
+                  onChange={(event) => {
+                    setSortBy(event.target.value);
+                    setCurrentPage(1);
+                  }}
+                  aria-label="Sort batches"
+                  className="select-field"
+                >
+                  <option value="expiry_asc">Sort: earliest expiry first</option>
+                  <option value="expiry_desc">Sort: latest expiry first</option>
+                  <option value="medicine_asc">Sort: medicine name (A–Z)</option>
+                  <option value="quantity_desc">
+                    Sort: highest quantity first
+                  </option>
+                </select>
+              </div>
+
+              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div>
+                  <label
+                    htmlFor="expiry-from"
+                    className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-gray-500"
+                  >
+                    Expiry date from
+                  </label>
+                  <input
+                    id="expiry-from"
+                    type="date"
+                    value={expiryFrom}
+                    onChange={(event) => {
+                      setExpiryFrom(event.target.value);
+                      setCurrentPage(1);
+                    }}
+                    className="input-field"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="expiry-to"
+                    className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-gray-500"
+                  >
+                    Expiry date to
+                  </label>
+                  <input
+                    id="expiry-to"
+                    type="date"
+                    value={expiryTo}
+                    onChange={(event) => {
+                      setExpiryTo(event.target.value);
+                      setCurrentPage(1);
+                    }}
+                    className="input-field"
+                  />
+                </div>
+                <div className="flex items-end gap-2 sm:col-span-2">
+                  <button
+                    type="button"
+                    onClick={clearFilters}
+                    className={SECONDARY_BUTTON}
+                  >
+                    <X size={15} /> Clear filters
+                  </button>
+                </div>
               </div>
             </div>
 
             {filteredBatches.length === 0 ? (
-              <div className="h-64 flex flex-col items-center justify-center text-center border border-dashed border-[#e2e8f0] rounded-2xl">
-                <Package size={48} className="mx-auto mb-4 text-gray-300" />
-                <p className="text-gray-400 text-sm font-medium">No batches match your filters.</p>
+              <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[#e2e8f0] bg-white px-4 py-14 text-center">
+                <Package size={44} className="mb-3 text-gray-300" />
+                <p className="text-sm font-medium text-gray-600">
+                  {batches.length === 0
+                    ? "No batch records found."
+                    : "No batches match your search and filters."}
+                </p>
+                <p className="mt-1 text-xs text-gray-400">
+                  {batches.length === 0
+                    ? "Receive stock to create batch records."
+                    : "Try a different search term or clear the filters."}
+                </p>
+                {batches.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={clearFilters}
+                    className={`${SECONDARY_BUTTON} mt-4`}
+                  >
+                    Clear filters
+                  </button>
+                )}
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="table w-full">
-                  <thead>
-                    <tr>
-                      <th>Medicine / Generic</th>
-                      <th>Batch Number</th>
-                      <th>Quantity</th>
-                      <th>Mfg. Date</th>
-                      <th>Expiry Date</th>
-                      <th>Days Left</th>
-                      <th>Supplier</th>
-                      <th>Unit Cost</th>
-                      <th>Est. Value</th>
-                      <th>Status</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {paginatedBatches.map(batch => {
-                      const product = batch.product;
-                      const cls = batch.classification;
-                      return (
-                        <tr key={batch.id} className="hover:bg-[#f8fafc] group">
-                          <td>
-                            <div className="flex items-center gap-3 cursor-pointer" onClick={() => setSelectedBatch(batch)}>
-                              <div className="w-8 h-8 rounded-full bg-[#0ea5a0]/10 flex items-center justify-center text-[#0d7c78] font-bold">
-                                {(product?.generic_name || "?").charAt(0).toUpperCase()}
-                              </div>
-                              <div>
-                                <p className="text-sm font-medium text-gray-900">{product?.generic_name || "Unknown"}</p>
-                                <p className="text-xs text-gray-500">{product?.brand_name ? `Brand: ${product.brand_name}` : "No brand"}</p>
-                              </div>
-                            </div>
-                          </td>
-                          <td>
-                            <p className="text-sm font-medium text-gray-900 font-mono">{batch.batch_number || "-"}</p>
-                          </td>
-                          <td>
-                            <p className={`text-sm font-medium ${batch.quantity_on_hand === 0 ? "text-red-600" : "text-gray-900"}`}>
-                              {batch.quantity_on_hand || 0}
-                            </p>
-                          </td>
-                          <td>
-                            <p className="text-sm text-gray-600">{formatDateOnly(batch.manufacturing_date)}</p>
-                          </td>
-                          <td>
-                            <p className="text-sm font-medium text-gray-900">{formatDateOnly(batch.expiry_date)}</p>
-                          </td>
-                          <td>
-                            <span className={`text-xs font-bold ${
-                              cls.days !== null && cls.days < 0 ? "text-red-600" :
-                              cls.days !== null && cls.days <= 30 ? "text-orange-600" :
-                              "text-gray-700"
-                            }`}>
-                              {cls.days !== null ? cls.days : "-"} day{cls.days !== 1 && cls.days !== null ? "s" : ""}
-                            </span>
-                          </td>
-                          <td>
-                            <p className="text-sm text-gray-600">{batch.supplier || "-"}</p>
-                          </td>
-                          <td>
-                            <p className="text-sm text-gray-600 font-mono">{currency(batch.unit_cost || 0)}</p>
-                          </td>
-                          <td>
-                            <p className="text-sm font-medium text-gray-900">{currency(batch.stockValue || 0)}</p>
-                          </td>
-                          <td>
-                            <span className={`px-2.5 py-1 rounded text-xs font-medium border ${cls.color.split(" ")[0]}`}>
-                              {cls.label}
-                            </span>
-                          </td>
-                          <td>
-                            <div className="flex gap-2">
+              <>
+                <div className="overflow-x-auto rounded-2xl border border-[#e2e8f0] bg-white shadow-sm">
+                  <table className="table w-full">
+                    <thead>
+                      <tr>
+                        <th>Medicine</th>
+                        <th>Batch number</th>
+                        <th>Available qty</th>
+                        <th>Mfg. date</th>
+                        <th>Expiry date</th>
+                        <th>Days remaining</th>
+                        <th>Supplier</th>
+                        <th>Unit cost</th>
+                        <th>Est. stock value</th>
+                        <th>Expiry status</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {paginatedBatches.map((batch) => {
+                        const status = batch.classification;
+                        const canAct =
+                          isManager &&
+                          status.key === "expired" &&
+                          batch.quantity > 0;
+                        return (
+                          <tr
+                            key={batch.id}
+                            className="group hover:bg-[#f8fafc]"
+                          >
+                            <td>
                               <button
-                                onClick={() => setSelectedBatch(batch)}
-                                className="p-2 text-gray-500 hover:text-[#0d7c78] hover:bg-[#f8fafc] rounded-lg transition-colors" title="View details"
+                                type="button"
+                                onClick={() => openBatchDetails(batch)}
+                                className="flex items-center gap-3 text-left"
                               >
-                                <Eye size={16} />
+                                <span className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-[#0ea5a0]/10 text-sm font-bold text-[#0d7c78]">
+                                  {(batch.medicineName || "?").charAt(0).toUpperCase()}
+                                </span>
+                                <span className="min-w-0">
+                                  <span className="block max-w-[220px] truncate text-sm font-semibold text-gray-900 hover:text-[#0d7c78]">
+                                    {batch.medicineName}
+                                  </span>
+                                  <span className="block max-w-[220px] truncate text-xs text-gray-500">
+                                    {batch.genericName || "No generic name"}
+                                    {batch.product?.strength
+                                      ? ` · ${batch.product.strength}`
+                                      : ""}
+                                  </span>
+                                </span>
                               </button>
-                              {isManager && batch.quantity_on_hand > 0 && (
-                                <button
-                                  onClick={() => {
-                                    setQuarantineBatchId(batch.id);
-                                    setQuarantineQty(batch.quantity_on_hand.toString());
-                                  }}
-                                  className="p-2 text-amber-600 hover:bg-amber-50 rounded-lg transition-colors" title="Quarantine"
-                                >
-                                  <AlertTriangle size={16} />
-                                </button>
+                            </td>
+                            <td className="font-mono text-sm text-gray-900">
+                              {batch.batch_number || "-"}
+                            </td>
+                            <td>
+                              <p
+                                className={`text-sm font-semibold ${
+                                  batch.quantity === 0
+                                    ? "text-gray-400"
+                                    : status.key === "expired"
+                                      ? "text-red-600"
+                                      : "text-gray-900"
+                                }`}
+                              >
+                                {batch.quantity.toLocaleString()}
+                              </p>
+                              {batch.isQuarantined && (
+                                <span className="text-[10px] font-semibold uppercase text-amber-600">
+                                  Quarantined
+                                </span>
                               )}
-                              {isManager && (
+                              {!batch.isQuarantined &&
+                                status.key === "expired" &&
+                                batch.quantity > 0 && (
+                                  <span className="text-[10px] font-semibold uppercase text-red-500">
+                                    Not dispensable
+                                  </span>
+                                )}
+                            </td>
+                            <td className="text-sm text-gray-600">
+                              {formatDateOnly(batch.manufacturing_date)}
+                            </td>
+                            <td className="text-sm font-medium text-gray-900">
+                              {formatDateOnly(batch.expiry_date)}
+                            </td>
+                            <td>
+                              <span
+                                className={`text-xs font-bold ${
+                                  status.days !== null && status.days < 0
+                                    ? "text-red-600"
+                                    : status.days !== null && status.days <= 30
+                                      ? "text-orange-600"
+                                      : status.days !== null &&
+                                          status.days <= 90
+                                        ? "text-amber-600"
+                                        : "text-gray-700"
+                                }`}
+                              >
+                                {status.days === null
+                                  ? "-"
+                                  : status.days < 0
+                                    ? `${Math.abs(status.days)} day${Math.abs(status.days) === 1 ? "" : "s"} overdue`
+                                    : `${status.days} day${status.days === 1 ? "" : "s"}`}
+                              </span>
+                            </td>
+                            <td className="max-w-[160px] truncate text-sm text-gray-600">
+                              {batch.supplier || "-"}
+                            </td>
+                            <td className="font-mono text-sm text-gray-600">
+                              {formatCurrency(batch.unitCost)}
+                            </td>
+                            <td className="text-sm font-semibold text-gray-900">
+                              {formatCurrency(batch.stockValue)}
+                            </td>
+                            <td>
+                              <StatusBadge status={status} />
+                            </td>
+                            <td>
+                              <div className="flex items-center gap-1">
                                 <button
-                                  onClick={() => {
-                                    setDisposeBatchId(batch.id);
-                                    setDisposeQty(batch.quantity_on_hand.toString());
-                                  }}
-                                  className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors" title="Dispose"
+                                  type="button"
+                                  onClick={() => openBatchDetails(batch)}
+                                  title="View batch details"
+                                  aria-label="View batch details"
+                                  className="rounded-lg p-2 text-gray-500 transition-colors hover:bg-[#f8fafc] hover:text-[#0d7c78]"
                                 >
-                                  <Trash2 size={16} />
+                                  <Eye size={16} />
                                 </button>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* Pagination */}
-              <div className="flex items-center justify-between gap-4 mt-6">
-                <p className="text-xs text-gray-500">
-                  Page {currentPage} of {totalPages} · {filteredBatches.length} batch{filteredBatches.length !== 1 ? "es" : ""}
-                </p>
-                <div className="flex gap-2">
-                  <button
-                    onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
-                    disabled={currentPage === 1}
-                    className="px-3 py-1.5 text-sm rounded-lg border border-[#e2e8f0] text-gray-600 hover:bg-[#f8fafc] disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    Previous
-                  </button>
-                  <button
-                    onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
-                    disabled={currentPage === totalPages}
-                    className="px-3 py-1.5 text-sm rounded-lg border border-[#e2e8f0] text-gray-600 hover:bg-[#f8fafc] disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    Next
-                  </button>
+                                {canAct && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        openAction("quarantine", batch)
+                                      }
+                                      disabled={batch.isQuarantined}
+                                      title={
+                                        batch.isQuarantined
+                                          ? "Batch is already quarantined"
+                                          : "Mark as quarantined"
+                                      }
+                                      aria-label="Mark as quarantined"
+                                      className="rounded-lg p-2 text-amber-600 transition-colors hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-40"
+                                    >
+                                      <ShieldAlert size={16} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => openAction("dispose", batch)}
+                                      title="Record disposal"
+                                      aria-label="Record disposal"
+                                      className="rounded-lg p-2 text-red-600 transition-colors hover:bg-red-50"
+                                    >
+                                      <Trash2 size={16} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => openAction("return", batch)}
+                                      title="Record supplier return"
+                                      aria-label="Record supplier return"
+                                      className="rounded-lg p-2 text-blue-600 transition-colors hover:bg-blue-50"
+                                    >
+                                      <Undo2 size={16} />
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
-              </div>
-            </div>
+
+                <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-gray-500">
+                    <span>
+                      Page {safePage} of {totalPages} · Showing{" "}
+                      {filteredBatches.length === 0
+                        ? 0
+                        : (safePage - 1) * pageSize + 1}
+                      –
+                      {Math.min(safePage * pageSize, filteredBatches.length)} of{" "}
+                      {filteredBatches.length}
+                    </span>
+                    <label className="flex items-center gap-2">
+                      Rows:
+                      <select
+                        value={pageSize}
+                        onChange={(event) => {
+                          setPageSize(Number(event.target.value));
+                          setCurrentPage(1);
+                        }}
+                        aria-label="Rows per page"
+                        className="rounded-lg border border-[#e2e8f0] bg-white px-2 py-1 text-xs text-gray-700"
+                      >
+                        <option value={10}>10</option>
+                        <option value={20}>20</option>
+                        <option value={50}>50</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setCurrentPage(Math.max(1, safePage - 1))}
+                      disabled={safePage === 1}
+                      className={SMALL_SECONDARY}
+                    >
+                      <ChevronLeft size={14} /> Previous
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCurrentPage(Math.min(totalPages, safePage + 1))
+                      }
+                      disabled={safePage === totalPages}
+                      className={SMALL_SECONDARY}
+                    >
+                      Next <ChevronRight size={14} />
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
           </section>
 
-          {/* Expired Stock Management */}
+          {/* 4. Expired Stock Management */}
           <section>
-            <div className="flex items-center justify-between mb-6">
+            <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <h2 className="text-lg font-bold text-gray-900 flex items-center gap-2">
-                  <AlertTriangle size={20} className="text-red-600" />
-                  Expired Stock Management
+                <h2 className="flex items-center gap-2 text-lg font-bold text-gray-900">
+                  <AlertTriangle size={20} className="text-red-600" /> Expired
+                  stock management
                 </h2>
-                <p className="text-sm text-gray-500 mt-1">
-                  Manage batches that have expired. Actions are recorded in stock movement history.
+                <p className="mt-1 text-sm text-gray-500">
+                  Expired batches are classified automatically and excluded from
+                  usable stock. Records are never deleted automatically. Every
+                  quarantine, disposal and return action must be confirmed and is
+                  recorded in stock movement history.
                 </p>
               </div>
-              <span className={`px-3 py-1 rounded-full text-xs font-semibold ${
-                stats[0].value > 0 ? "bg-red-100 text-red-700" : "bg-green-100 text-green-700"
-              }`}>
-                {stats[0].value} expired batch{stats[0].value !== 1 ? "es" : ""}
+              <span
+                className={`inline-flex w-fit flex-shrink-0 items-center rounded-full px-3 py-1 text-xs font-semibold ${
+                  expiredWithStock.length > 0
+                    ? "bg-red-100 text-red-700"
+                    : "bg-green-100 text-green-700"
+                }`}
+              >
+                {expiredWithStock.length} expired batch
+                {expiredWithStock.length === 1 ? "" : "es"} with stock
               </span>
             </div>
 
-            {stats[0].value === 0 ? (
-              <div className="h-64 flex flex-col items-center justify-center text-center border border-dashed border-[#e2e8f0] rounded-2xl">
-                <ShieldAlert size={48} className="mx-auto mb-4 text-green-400" />
-                <p className="text-gray-400 text-sm font-medium">No expired batches found.</p>
+            {expiredWithStock.length === 0 ? (
+              <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[#e2e8f0] bg-white px-4 py-12 text-center">
+                <ShieldAlert size={44} className="mb-3 text-green-400" />
+                <p className="text-sm font-medium text-gray-600">
+                  No expired batches with remaining stock.
+                </p>
+                <p className="mt-1 text-xs text-gray-400">
+                  Expired batches with zero quantity remain in the monitoring
+                  history.
+                </p>
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {classifiedBatches
-                  .filter(b => {
-                    const d = daysRemaining(b.expiry_date);
-                    return d !== null && d < 0 && Number(b.quantity_on_hand || 0) > 0;
-                  })
-                  .map(batch => {
-                    const product = batch.product;
-                    return (
-                      <div key={batch.id} className="card p-4">
-                        <div className="flex items-start justify-between mb-3">
-                          <div>
-                            <p className="text-sm font-bold text-gray-900">{product?.generic_name || "Unknown"}</p>
-                            <p className="text-xs text-gray-500">Batch: {batch.batch_number || "-"}</p>
-                          </div>
-                          <span className="text-xs font-bold text-red-600 bg-red-50 px-2 py-1 rounded">EXPIRED</span>
-                        </div>
-                        <div className="space-y-2 text-xs text-gray-600 mb-4">
-                          <p><span className="font-medium">Qty:</span> {batch.quantity_on_hand}</p>
-                          <p><span className="font-medium">Expired:</span> {Math.abs(daysRemaining(batch.expiry_date) || 0)} days ago</p>
-                          <p><span className="font-medium">Est. Value:</span> {currency(batch.stockValue || 0)}</p>
-                        </div>
-                        <div className="space-y-2">
-                          <button
-                            onClick={() => {
-                              setQuarantineBatchId(batch.id);
-                              setQuarantineQty(batch.quantity_on_hand.toString());
-                            }}
-                            disabled={!isManager}
-                            className={`w-full py-2 rounded-lg text-sm font-medium border transition-colors ${
-                              isManager
-                                ? "border-amber-200 text-amber-700 hover:bg-amber-50"
-                                : "border-gray-200 text-gray-400"
-                            }`}
-                          >
-                            Quarantine
-                          </button>
-                          <button
-                            onClick={() => {
-                              setDisposeBatchId(batch.id);
-                              setDisposeQty(batch.quantity_on_hand.toString());
-                            }}
-                            disabled={!isManager}
-                            className={`w-full py-2 rounded-lg text-sm font-medium border transition-colors ${
-                              isManager
-                                ? "border-red-200 text-red-700 hover:bg-red-50"
-                                : "border-gray-200 text-gray-400"
-                            }`}
-                          >
-                            Dispose
-                          </button>
-                          <button
-                            onClick={() => {
-                              setReturnBatchId(batch.id);
-                              setReturnQty(batch.quantity_on_hand.toString());
-                            }}
-                            disabled={!isManager}
-                            className={`w-full py-2 rounded-lg text-sm font-medium border transition-colors ${
-                              isManager
-                                ? "border-blue-200 text-blue-700 hover:bg-blue-50"
-                                : "border-gray-200 text-gray-400"
-                            }`}
-                          >
-                            Return to Supplier
-                          </button>
-                          {!isManager && (
-                            <p className="text-xs text-gray-400 text-center">Manager action required</p>
-                          )}
-                        </div>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+                {expiredWithStock.map((batch) => (
+                  <div key={batch.id} className="card flex flex-col p-4">
+                    <div className="mb-3 flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-bold text-gray-900">
+                          {batch.medicineName}
+                        </p>
+                        <p className="truncate text-xs text-gray-500">
+                          {batch.genericName || "No generic name"} · Batch{" "}
+                          <span className="font-mono">
+                            {batch.batch_number || "-"}
+                          </span>
+                        </p>
                       </div>
-                    );
-                  )}
+                      <span className="flex-shrink-0 rounded-full border border-red-200 bg-red-50 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-red-700">
+                        Expired
+                      </span>
+                    </div>
+
+                    <div className="mb-4 grid grid-cols-2 gap-2 text-xs text-gray-600">
+                      <p>
+                        <span className="font-semibold text-gray-700">Qty:</span>{" "}
+                        {batch.quantity.toLocaleString()}
+                      </p>
+                      <p>
+                        <span className="font-semibold text-gray-700">
+                          Expired:
+                        </span>{" "}
+                        {Math.abs(batch.classification.days)} day
+                        {Math.abs(batch.classification.days) === 1 ? "" : "s"}{" "}
+                        ago
+                      </p>
+                      <p>
+                        <span className="font-semibold text-gray-700">
+                          Expiry:
+                        </span>{" "}
+                        {formatDateOnly(batch.expiry_date)}
+                      </p>
+                      <p>
+                        <span className="font-semibold text-gray-700">
+                          Est. value:
+                        </span>{" "}
+                        {formatCurrency(batch.stockValue)}
+                      </p>
+                      <p className="col-span-2 truncate">
+                        <span className="font-semibold text-gray-700">
+                          Supplier:
+                        </span>{" "}
+                        {batch.supplier || "Not recorded"}
+                      </p>
+                    </div>
+
+                    {batch.isQuarantined && (
+                      <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+                        Quarantined — excluded from usable stock.
+                      </div>
+                    )}
+
+                    <div className="mt-auto space-y-2">
+                      <button
+                        type="button"
+                        onClick={() => openBatchDetails(batch)}
+                        className={`${SECONDARY_BUTTON} w-full py-2 text-sm`}
+                      >
+                        <Eye size={15} /> View batch details
+                      </button>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                        <button
+                          type="button"
+                          onClick={() => openAction("quarantine", batch)}
+                          disabled={!isManager || batch.isQuarantined}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-200 px-2 py-2 text-xs font-semibold text-amber-700 transition-colors hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <ShieldAlert size={14} /> Quarantine
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openAction("dispose", batch)}
+                          disabled={!isManager}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-red-200 px-2 py-2 text-xs font-semibold text-red-700 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <Trash2 size={14} /> Dispose
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openAction("return", batch)}
+                          disabled={!isManager}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-blue-200 px-2 py-2 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <Undo2 size={14} /> Return
+                        </button>
+                      </div>
+                      {!isManager && (
+                        <p className="text-center text-[11px] text-gray-400">
+                          Manager access is required for expiry actions.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
           </section>
 
-          {/* Expiry Reports */}
+          {/* 5. Expiry Reports */}
           <section>
-            <div className="flex items-center justify-between mb-6">
-              <div>
-                <h2 className="text-lg font-bold text-gray-900 flex items-center gap-2">
-                  <FileText size={20} className="text-[#0d7c78]" />
-                  Expiry Reports
-                </h2>
-                <p className="text-sm text-gray-500 mt-1">
-                  Generate compliance reports for expired and at-risk stock.
+            <div className="mb-4">
+              <h2 className="flex items-center gap-2 text-lg font-bold text-gray-900">
+                <FileText size={20} className="text-[#0d7c78]" /> Expiry reports
+              </h2>
+              <p className="mt-1 text-sm text-gray-500">
+                Generate expiry reports, filter by date range and supplier, and
+                export to CSV. Values are estimated inventory cost.
+              </p>
+            </div>
+
+            <div className="card space-y-5">
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+                <div>
+                  <label
+                    htmlFor="report-type"
+                    className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-gray-500"
+                  >
+                    Report type
+                  </label>
+                  <select
+                    id="report-type"
+                    value={reportType}
+                    onChange={(event) => setReportType(event.target.value)}
+                    className="select-field"
+                  >
+                    {REPORT_TYPES.map((type) => (
+                      <option key={type.value} value={type.value}>
+                        {type.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label
+                    htmlFor="report-supplier"
+                    className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-gray-500"
+                  >
+                    Supplier
+                  </label>
+                  <select
+                    id="report-supplier"
+                    value={reportSupplier}
+                    onChange={(event) => setReportSupplier(event.target.value)}
+                    className="select-field"
+                  >
+                    <option value="all">All suppliers</option>
+                    {supplierOptions.map((supplier) => (
+                      <option key={supplier} value={supplier}>
+                        {supplier}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label
+                    htmlFor="report-from"
+                    className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-gray-500"
+                  >
+                    Expiry date from
+                  </label>
+                  <input
+                    id="report-from"
+                    type="date"
+                    value={reportFrom}
+                    onChange={(event) => setReportFrom(event.target.value)}
+                    className="input-field"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="report-to"
+                    className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-gray-500"
+                  >
+                    Expiry date to
+                  </label>
+                  <input
+                    id="report-to"
+                    type="date"
+                    value={reportTo}
+                    onChange={(event) => setReportTo(event.target.value)}
+                    className="input-field"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-xl border border-[#e2e8f0] bg-[#f8fafc] p-4">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">
+                    Batches in report
+                  </p>
+                  <p className="mt-1 text-xl font-bold text-gray-900">
+                    {reportSummary.count.toLocaleString()}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-[#e2e8f0] bg-[#f8fafc] p-4">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">
+                    Total quantity in report
+                  </p>
+                  <p className="mt-1 text-xl font-bold text-gray-900">
+                    {reportSummary.quantity.toLocaleString()}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-[#e2e8f0] bg-[#f8fafc] p-4">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">
+                    Estimated stock value
+                  </p>
+                  <p className="mt-1 text-xl font-bold text-gray-900">
+                    {formatCurrency(reportSummary.value)}
+                  </p>
+                  <p className="mt-1 text-[11px] text-gray-500">
+                    Estimated inventory cost, not confirmed loss
+                  </p>
+                </div>
+                <div className="rounded-xl border border-red-100 bg-red-50/60 p-4">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-red-600">
+                    Total expired quantities
+                  </p>
+                  <p className="mt-1 text-xl font-bold text-red-700">
+                    {stats.expiredUnits.toLocaleString()} units
+                  </p>
+                  <p className="mt-1 text-[11px] text-red-600">
+                    All expired batches · Est. {formatCurrency(stats.expiredValue)}
+                  </p>
+                </div>
+              </div>
+
+              {reportBatches.length === 0 ? (
+                <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[#e2e8f0] px-4 py-10 text-center">
+                  <FileText size={38} className="mb-2 text-gray-300" />
+                  <p className="text-sm font-medium text-gray-600">
+                    No records match this report.
+                  </p>
+                  <p className="mt-1 text-xs text-gray-400">
+                    Change the report type, supplier, or expiry date range.
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-auto rounded-xl border border-[#e2e8f0]">
+                  <div className="max-h-96 overflow-auto">
+                    <table className="table w-full">
+                      <thead className="sticky top-0 z-10">
+                        <tr>
+                          <th>Medicine / Generic</th>
+                          <th>Batch</th>
+                          <th>Qty</th>
+                          <th>Expiry date</th>
+                          <th>Days remaining</th>
+                          <th>Supplier</th>
+                          <th>Unit cost</th>
+                          <th>Est. stock value</th>
+                          <th>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {reportBatches.slice(0, 100).map((batch) => (
+                          <tr key={batch.id} className="hover:bg-[#f8fafc]">
+                            <td>
+                              <p className="text-sm font-medium text-gray-900">
+                                {batch.medicineName}
+                              </p>
+                              <p className="text-xs text-gray-500">
+                                {batch.genericName || "No generic name"}
+                              </p>
+                            </td>
+                            <td className="font-mono text-sm text-gray-900">
+                              {batch.batch_number || "-"}
+                            </td>
+                            <td className="text-sm font-semibold text-gray-900">
+                              {batch.quantity.toLocaleString()}
+                            </td>
+                            <td className="text-sm text-gray-600">
+                              {formatDateOnly(batch.expiry_date)}
+                            </td>
+                            <td className="text-sm text-gray-600">
+                              {formatDaysRemaining(batch.classification.days)}
+                            </td>
+                            <td className="max-w-[150px] truncate text-sm text-gray-600">
+                              {batch.supplier || "-"}
+                            </td>
+                            <td className="font-mono text-sm text-gray-600">
+                              {formatCurrency(batch.unitCost)}
+                            </td>
+                            <td className="text-sm font-semibold text-gray-900">
+                              {formatCurrency(batch.stockValue)}
+                            </td>
+                            <td>
+                              <StatusBadge status={batch.classification} />
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {reportBatches.length > 100 && (
+                    <p className="border-t border-[#e2e8f0] bg-[#f8fafc] px-4 py-2 text-xs text-gray-500">
+                      Preview shows the first 100 records. CSV export includes
+                      all {reportBatches.length} records.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-col gap-3 border-t border-[#e2e8f0] pt-4 sm:flex-row sm:items-center sm:justify-between">
+                <p className="text-xs text-gray-500">
+                  CSV export uses the report type, supplier and expiry date
+                  filters above. Estimated values are inventory cost, not
+                  confirmed financial losses.
                 </p>
+                <button
+                  type="button"
+                  onClick={handleExportReport}
+                  disabled={reportBatches.length === 0}
+                  className={`${PRIMARY_BUTTON} w-full sm:w-auto`}
+                >
+                  <Download size={16} /> Export report (CSV)
+                </button>
               </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              <div className="card p-6">
-                <h3 className="text-sm font-bold text-gray-900 mb-3">Expired Medicines</h3>
-                <p className="text-xs text-gray-500 mb-4">All batches past their expiry date.</p>
-                <div className="space-y-2">
-                  {classifiedBatches.filter(b => {
-                    const d = daysRemaining(b.expiry_date);
-                    return d !== null && d < 0;
-                  }).map(batch => {
-                    const product = batch.product;
-                    return (
-                      <div key={batch.id} className="flex items-center justify-between p-2 rounded border border-[#e2e8f0]">
-                        <div>
-                          <p className="text-xs font-medium text-gray-900">{product?.generic_name || "Unknown"}</p>
-                          <p className="text-[10px] text-gray-500">{batch.batch_number || "-"}</p>
-                        </div>
-                        <p className="text-xs font-bold text-red-600">{batch.quantity_on_hand || 0} units</p>
-                      </div>
-                    );
-                  })}
-                  {classifiedBatches.filter(b => {
-                    const d = daysRemaining(b.expiry_date);
-                    return d !== null && d < 0;
-                  }).length === 0 && (
-                    <p className="text-xs text-gray-400 text-center">None</p>
-                  )}
-                </div>
-              </div>
-
-              <div className="card p-6">
-                <h3 className="text-sm font-bold text-gray-900 mb-3">Expiring ≤30 Days</h3>
-                <p className="text-xs text-gray-500 mb-4">Critical batches requiring urgent attention.</p>
-                <div className="space-y-2">
-                  {classifiedBatches.filter(b => {
-                    const d = daysRemaining(b.expiry_date);
-                    return d !== null && d >= 0 && d <= 30;
-                  }).map(batch => {
-                    const product = batch.product;
-                    return (
-                      <div key={batch.id} className="flex items-center justify-between p-2 rounded border border-[#e2e8f0]">
-                        <div>
-                          <p className="text-xs font-medium text-gray-900">{product?.generic_name || "Unknown"}</p>
-                          <p className="text-[10px] text-gray-500">{batch.batch_number || "-"}</p>
-                        </div>
-                        <p className="text-xs font-bold text-orange-600">{daysRemaining(batch.expiry_date)} days</p>
-                      </div>
-                    );
-                  })}
-                  {classifiedBatches.filter(b => {
-                    const d = daysRemaining(b.expiry_date);
-                    return d !== null && d >= 0 && d <= 30;
-                  }).length === 0 && (
-                    <p className="text-xs text-gray-400 text-center">None</p>
-                  )}
-                </div>
-              </div>
-
-              <div className="card p-6">
-                <h3 className="text-sm font-bold text-gray-900 mb-3">Financial Summary</h3>
-                <p className="text-xs text-gray-500 mb-4">Estimated inventory cost of at-risk stock.</p>
-                <div className="space-y-3">
-                  <div className="flex justify-between">
-                    <span className="text-xs text-gray-500">Total Expired Value</span>
-                    <span className="text-xs font-medium text-red-700">
-                      {currency(classifiedBatches.filter(b => {
-                        const d = daysRemaining(b.expiry_date);
-                        return d !== null && d < 0;
-                      }).reduce((s, b) => s + Number(b.quantity_on_hand || 0) * Number(b.unit_cost || 0), 0))}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-xs text-gray-500">Critical (≤30d) Value</span>
-                    <span className="text-xs font-medium text-orange-700">
-                      {currency(classifiedBatches.filter(b => {
-                        const d = daysRemaining(b.expiry_date);
-                        return d !== null && d >= 0 && d <= 30;
-                      }).reduce((s, b) => s + Number(b.quantity_on_hand || 0) * Number(b.unit_cost || 0), 0))}
-                    </span>
-                  </div>
-                  <div className="flex justify-between pt-3 border-t border-[#e2e8f0]">
-                    <span className="text-xs font-medium text-gray-900">Total at Risk</span>
-                    <span className="text-xs font-bold text-gray-900">{currency(stats[5].value.replace(/[$,]/g, ""))}</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-6 flex items-center gap-3">
-              <p className="text-sm text-gray-500">
-                Export full batch data with search and filter criteria applied.
-              </p>
-              <button
-                onClick={handleExportCSV}
-                className="btn-primary px-6 py-2.5 text-sm flex items-center gap-2"
-                disabled={loading || filteredBatches.length === 0}
-              >
-                <DownloadIcon size={16} /> Export Filtered Report (CSV)
-              </button>
-              <p className="text-xs text-gray-400 ml-4">
-                Estimated values are inventory cost, not confirmed financial loss.
-              </p>
             </div>
           </section>
         </>
       )}
 
-      {/* Batch Details Modal */}
-      {selectedBatch && batchModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center" onClick={() => setBatchModalOpen(false)}>
-          <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={(e) => e.stopPropagation()} />
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl mx-4 p-6 border border-[#e2e8f0] animate-in fade-in zoom-in duration-200">
-            <div className="flex items-center justify-between mb-6">
-              <h3 className="text-lg font-bold text-gray-900">Batch Details</h3>
-              <button
-                onClick={() => setBatchModalOpen(false)}
-                className="text-gray-500 hover:text-gray-800"
-              >
-                <X size={20} />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div className="space-y-4">
-                <div className="p-4 rounded-xl border border-[#e2e8f0]">
-                  <p className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Medicine</p>
-                  <p className="text-sm font-medium text-gray-900">{selectedBatch.product?.generic_name || "Unknown"}</p>
-                </div>
-                <div className="p-4 rounded-xl border border-[#e2e8f0]">
-                  <p className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Brand Name</p>
-                  <p className="text-sm text-gray-600">{selectedBatch.product?.brand_name || "Not specified"}</p>
-                </div>
-                <div className="p-4 rounded-xl border border-[#e2e8f0]">
-                  <p className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Batch Number</p>
-                  <p className="text-sm font-mono text-gray-900">{selectedBatch.batch_number || "-"}</p>
-                </div>
-                <div className="p-4 rounded-xl border border-[#e2e8f0]">
-                  <p className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Quantity</p>
-                  <p className="text-sm font-medium text-gray-900">{selectedBatch.quantity_on_hand || 0} units</p>
-                </div>
-                <div className="p-4 rounded-xl border border-[#e2e8f0]">
-                  <p className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Manufacturing Date</p>
-                  <p className="text-sm text-gray-600">{formatDateOnly(selectedBatch.manufacturing_date)}</p>
-                </div>
-                <div className="p-4 rounded-xl border border-[#e2e8f0]">
-                  <p className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Expiry Date</p>
-                  <p className="text-sm font-medium text-gray-900">{formatDateOnly(selectedBatch.expiry_date)}</p>
-                </div>
-                <div className="p-4 rounded-xl border border-[#e2e8f0]">
-                  <p className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Supplier</p>
-                  <p className="text-sm text-gray-600">{selectedBatch.supplier || "Not specified"}</p>
-                </div>
-                <div className="p-4 rounded-xl border border-[#e2e8f0]">
-                  <p className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Unit Cost</p>
-                  <p className="text-sm text-gray-600 font-mono">{currency(selectedBatch.unit_cost || 0)}</p>
-                </div>
-                <div className="p-4 rounded-xl border border-[#e2e8f0]">
-                  <p className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Estimated Stock Value</p>
-                  <p className="text-sm font-medium text-gray-900">{currency(selectedBatch.stockValue || 0)}</p>
-                </div>
-                <div className="p-4 rounded-xl border border-[#e2e8f0]">
-                  <p className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Status</p>
-                  <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border ${selectedBatch.classification.color}`}>
-                    {selectedBatch.classification.label}
-                  </span>
-                </div>
-                <div className="p-4 rounded-xl border border-[#e2e8f0]">
-                  <p className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Days Remaining</p>
-                  <p className={`text-sm font-medium ${selectedBatch.classification.days !== null && selectedBatch.classification.days < 0 ? "text-red-600" : "text-gray-900"}`}>
-                    {selectedBatch.classification.days !== null
-                      ? selectedBatch.classification.days < 0
-                        ? `Expired ${Math.abs(selectedBatch.classification.days)} day(s) ago`
-                        : `${selectedBatch.classification.days} day(s)`
-                      : "Unknown"}
-                  </p>
-                </div>
-              </div>
-
-              <div className="space-y-4">
-                <div className="p-4 rounded-xl border border-[#e2e8f0]">
-                  <div className="flex items-center justify-between mb-3">
-                    <h4 className="text-sm font-bold text-gray-900">Related Stock Movements</h4>
-                    <span className="text-xs text-gray-500">{getBatchMovements(selectedBatch.id).length} record{s}</span>
-                  </div>
-                  {getBatchMovements(selectedBatch.id).length === 0 ? (
-                    <p className="text-xs text-gray-500 text-center">No stock movements recorded.</p>
-                  ) : (
-                    <div className="space-y-3">
-                      {getBatchMovements(selectedBatch.id).map(movement => (
-                        <div key={movement.id} className="p-3 rounded border border-[#e2e8f0] bg-[#f8fafc]">
-                          <div className="flex items-center justify-between mb-1">
-                            <span className="text-xs font-semibold text-gray-700 capitalize">{movement.movement_type}</span>
-                            <span className="text-[10px] text-gray-400">{new Date(movement.created_at).toLocaleDateString()}</span>
-                          </div>
-                          <p className="text-xs text-gray-600">
-                            {movement.quantity} units{movement.notes ? ` · ${movement.notes}` : ""}
-                          </p>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {isManager && selectedBatch.quantity_on_hand > 0 && (
-                  <div className="space-y-3">
-                    <button
-                      onClick={() => {
-                        setQuarantineBatchId(selectedBatch.id);
-                        setQuarantineQty(selectedBatch.quantity_on_hand.toString());
-                        setBatchModalOpen(false);
-                      }}
-                      className="w-full py-3 rounded-xl border border-amber-200 text-amber-700 font-medium hover:bg-amber-50 transition-colors flex items-center justify-center gap-2"
-                    >
-                      <AlertTriangle size={16} /> Quarantine Batch
-                    </button>
-                    <button
-                      onClick={() => {
-                        setDisposeBatchId(selectedBatch.id);
-                        setDisposeQty(selectedBatch.quantity_on_hand.toString());
-                        setBatchModalOpen(false);
-                      }}
-                      className="w-full py-3 rounded-xl border border-red-200 text-red-700 font-medium hover:bg-red-50 transition-colors flex items-center justify-center gap-2"
-                    >
-                      <Trash2 size={16} /> Dispose of Stock
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="mt-6 flex justify-end">
-              <button
-                onClick={() => setBatchModalOpen(false)}
-                className="btn-primary px-8 py-2.5 text-sm"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Quarantine Confirmation Modal */}
-      {quarantineBatchId && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center" onClick={() => setQuarantineBatchId(null)}>
-          <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={(e) => e.stopPropagation()} />
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md mx-4 p-6 border border-[#e2e8f0]">
-            <h3 className="text-lg font-bold text-gray-900 mb-4">Quarantine Stock</h3>
-            <p className="text-sm text-gray-600 mb-6">
-              Confirm quarantine of {quarantineQty} unit(s) from this batch.
-            </p>
-            <form onSubmit={handleQuarantine} className="space-y-4">
-              <div>
-                <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider block mb-2">Quantity to Quarantine</label>
-                <input
-                  type="number"
-                  className="input-field"
-                  value={quarantineQty}
-                  onChange={e => setQuarantineQty(e.target.value)}
-                  required
-                />
-              </div>
-              <div className="flex justify-end gap-3 pt-4">
-                <button
-                  type="button"
-                  onClick={() => setQuarantineBatchId(null)}
-                  className="px-6 py-2.5 text-sm text-gray-600 hover:bg-[#f1f5f9] rounded-xl"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="btn-primary px-8 py-2.5 text-sm"
-                  disabled={actionLoading}
-                >
-                  {actionLoading ? "Processing…" : "Confirm Quarantine"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Dispose Confirmation Modal */}
-      {disposeBatchId && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center" onClick={() => setDisposeBatchId(null)}>
-          <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={(e) => e.stopPropagation()} />
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md mx-4 p-6 border border-[#e2e8f0]">
-            <h3 className="text-lg font-bold text-gray-900 mb-4">Record Disposal</h3>
-            <p className="text-sm text-gray-600 mb-6">
-              Confirm disposal of {disposeQty} unit(s) of expired stock.
-            </p>
-            <form onSubmit={handleDispose} className="space-y-4">
-              <div>
-                <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider block mb-2">Quantity to Dispose</label>
-                <input
-                  type="number"
-                  className="input-field"
-                  value={disposeQty}
-                  onChange={e => setDisposeQty(e.target.value)}
-                  required
-                />
-              </div>
-              <div className="flex justify-end gap-3 pt-4">
-                <button
-                  type="button"
-                  onClick={() => setDisposeBatchId(null)}
-                  className="px-6 py-2.5 text-sm text-gray-600 hover:bg-[#f1f5f9] rounded-xl"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="btn-primary px-8 py-2.5 text-sm"
-                  disabled={actionLoading}
-                >
-                  {actionLoading ? "Processing…" : "Confirm Disposal"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Return to Supplier Confirmation Modal */}
-      {returnBatchId && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center" onClick={() => setReturnBatchId(null)}>
-          <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={(e) => e.stopPropagation()} />
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md mx-4 p-6 border border-[#e2e8f0]">
-            <h3 className="text-lg font-bold text-gray-900 mb-4">Return to Supplier</h3>
-            <p className="text-sm text-gray-600 mb-6">
-              Confirm return of {returnQty} unit(s) to supplier due to expiry.
-            </p>
-            <form onSubmit={handleReturn} className="space-y-4">
-              <div>
-                <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider block mb-2">Quantity to Return</label>
-                <input
-                  type="number"
-                  className="input-field"
-                  value={returnQty}
-                  onChange={e => setReturnQty(e.target.value)}
-                  required
-                />
-              </div>
-              <div className="flex justify-end gap-3 pt-4">
-                <button
-                  type="button"
-                  onClick={() => setReturnBatchId(null)}
-                  className="px-6 py-2.5 text-sm text-gray-600 hover:bg-[#f1f5f9] rounded-xl"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="btn-primary px-8 py-2.5 text-sm"
-                  disabled={actionLoading}
-                >
-                  {actionLoading ? "Processing…" : "Confirm Return"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      {actionModal && renderActionModal()}
     </div>
   );
 }

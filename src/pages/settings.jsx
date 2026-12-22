@@ -1,5 +1,8 @@
 import { useState, useEffect, useMemo } from "react";
+import { useSearchParams } from "react-router-dom";
 import { supabase } from "../services/supabase";
+import StaffManagement from "./StaffManagement";
+import About from "./About";
 import {
   User,
   Bell,
@@ -16,10 +19,33 @@ import {
   KeyRound,
   LogOut,
   Info,
+  Users,
+  Shield,
 } from "lucide-react";
 
 function SettingsPage({ role, profile, session }) {
   const isManager = role === "manager";
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeSection = searchParams.get("section") || "general";
+  const setActiveSection = (section) => {
+    const currentSection = searchParams.get("section") || "general";
+    if (currentSection === section) return;
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      if (section && section !== "general") next.set("section", section);
+      else next.delete("section");
+      return next;
+    }, { replace: false });
+  };
+
+  const settingsSections = [
+    { id: "general", label: "General Settings" },
+    { id: "staff", label: "Staff Management" },
+    { id: "permissions", label: "User Permissions" },
+    { id: "security", label: "Security" },
+    { id: "notifications", label: "Notifications" },
+    { id: "about", label: "About PharmaTrack" },
+  ];
   const [editingName, setEditingName] = useState(false);
   const [newName, setNewName] = useState(profile?.full_name || "");
   const [nameSaving, setNameSaving] = useState(false);
@@ -73,12 +99,12 @@ function SettingsPage({ role, profile, session }) {
 
   const sessionMinutesLeft = useMemo(() => {
     if (!session?.expires_at) return null;
-    return Math.max(0, Math.ceil((session.expires_at - now) / 60000));
+    return Math.max(0, Math.ceil((session.expires_at * 1000 - now) / 60000));
   }, [session, now]);
 
   const sessionExpiryLabel = useMemo(() => {
     if (!session?.expires_at) return "–";
-    return new Date(session.expires_at).toLocaleTimeString();
+    return new Date(session.expires_at * 1000).toLocaleTimeString();
   }, [session]);
 
   useEffect(() => {
@@ -88,7 +114,7 @@ function SettingsPage({ role, profile, session }) {
 
   useEffect(() => {
     if (!session?.expires_at) return;
-    const timeoutMs = session.expires_at - now;
+    const timeoutMs = session.expires_at * 1000 - now;
     if (timeoutMs <= 0) {
       setTimeout(() => {
         showMsg("Your session has expired. Please sign in again.", "error");
@@ -212,8 +238,8 @@ function SettingsPage({ role, profile, session }) {
 
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">Profile &amp; Settings</h1>
-          <p className="text-gray-500 text-sm">Manage your account, session, and preferences.</p>
+          <h1 className="text-2xl font-bold text-gray-900">Settings Centre</h1>
+          <p className="text-gray-500 text-sm">Manage your account, staff, permissions, security, and preferences.</p>
         </div>
         <button
           onClick={() => supabase.auth.signOut()}
@@ -223,8 +249,26 @@ function SettingsPage({ role, profile, session }) {
         </button>
       </div>
 
+      <div className="flex flex-wrap gap-2 border-b border-[#e2e8f0] pb-2">
+        {settingsSections.map((section) => (
+          <button
+            key={section.id}
+            type="button"
+            onClick={() => setActiveSection(section.id)}
+            className={`px-4 py-2 text-sm font-medium rounded-lg transition-colors ${
+              activeSection === section.id
+                ? "bg-[#0ea5a0] text-white"
+                : "text-gray-600 hover:bg-gray-100"
+            }`}
+          >
+            {section.label}
+          </button>
+        ))}
+      </div>
+
       {/* Profile completeness */}
-      <div className="card">
+      {activeSection === "general" && (
+        <div className="card">
         <div className="p-6 border-b border-[#e2e8f0]">
           <h2 className="text-lg font-bold text-gray-900 flex items-center gap-2">
             <Info size={20} className="text-[#0d7c78]" />
@@ -262,9 +306,10 @@ function SettingsPage({ role, profile, session }) {
           </div>
         </div>
       </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Profile Card */}
+        {activeSection === "general" && (
         <div className="lg:col-span-1 space-y-6">
           <div className="card">
             <div className="flex flex-col items-center pt-6 pb-4">
@@ -336,10 +381,11 @@ function SettingsPage({ role, profile, session }) {
             </div>
           </div>
         </div>
+        )}
 
         {/* Settings Cards */}
         <div className="lg:col-span-2 space-y-6">
-          {/* Account Information */}
+          {activeSection === "general" && (
           <div className="card">
             <div className="p-6 border-b border-[#e2e8f0]">
               <h2 className="text-lg font-bold text-gray-900 flex items-center gap-2">
@@ -442,8 +488,9 @@ function SettingsPage({ role, profile, session }) {
               </div>
             </div>
           </div>
+          )}
 
-          {/* Session & Security */}
+          {activeSection === "security" && (
           <div className="card">
             <div className="p-6 border-b border-[#e2e8f0]">
               <h2 className="text-lg font-bold text-gray-900 flex items-center gap-2">
@@ -576,8 +623,9 @@ function SettingsPage({ role, profile, session }) {
               </div>
             </div>
           </div>
+          )}
 
-          {/* Notifications */}
+          {activeSection === "notifications" && (
           <div className="card">
             <div className="p-6 border-b border-[#e2e8f0]">
               <h2 className="text-lg font-bold text-gray-900 flex items-center gap-2">
@@ -611,8 +659,9 @@ function SettingsPage({ role, profile, session }) {
               ))}
             </div>
           </div>
+          )}
 
-          {/* Appearance */}
+          {activeSection === "general" && (
           <div className="card">
             <div className="p-6 border-b border-[#e2e8f0]">
               <h2 className="text-lg font-bold text-gray-900 flex items-center gap-2">
@@ -653,8 +702,9 @@ function SettingsPage({ role, profile, session }) {
               </div>
             </div>
           </div>
+          )}
 
-          {/* Danger Zone */}
+          {activeSection === "security" && (
           <div className="card border border-red-100 bg-red-50/5">
             <div className="p-6 border-b border-red-100/50">
               <h2 className="text-lg font-bold text-red-900 flex items-center gap-2">
@@ -677,8 +727,31 @@ function SettingsPage({ role, profile, session }) {
               </p>
             </div>
           </div>
+          )}
         </div>
       </div>
+
+      {activeSection === "staff" && isManager && (
+        <StaffManagement role={role} profile={profile} />
+      )}
+      {activeSection === "staff" && !isManager && (
+        <div className="card p-6 text-red-600 text-sm">Manager access required.</div>
+      )}
+
+      {activeSection === "permissions" && (
+        <div className="card p-6 space-y-3">
+          <h2 className="text-lg font-bold text-gray-900">User Permissions</h2>
+          <p className="text-sm text-gray-600">
+            Current role: <strong className="capitalize">{profile?.role}</strong>
+          </p>
+          <p className="text-sm text-gray-600">
+            Managers can manage staff accounts, inventory, stock operations, and settings.
+            Staff users have read-only access to inventory and their own activity.
+          </p>
+        </div>
+      )}
+
+      {activeSection === "about" && <About role={role} />}
     </div>
   );
 }

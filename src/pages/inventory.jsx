@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { supabase } from "../services/supabase";
+import { receiveStock } from "../services/stockManagement";
 import { Pill, Package, Search, Trash2, Edit3, PlusCircle } from "lucide-react";
 
 const MS_PER_DAY = 1000 * 60 * 60 * 24;
@@ -257,40 +258,16 @@ function Inventory({ role }) {
         throw new Error("Prices cannot be negative.");
       }
 
-      const { data: batch, error: batchError } = await supabase
-        .from("product_batches")
-        .insert([{
-          product_id: batchData.product_id,
-          batch_number: batchData.batch_number.trim(),
-          manufacturing_date: batchData.manufacturing_date || null,
-          expiry_date: batchData.expiry_date,
-          supplier: batchData.supplier.trim() || null,
-          quantity_on_hand: quantity,
-          unit_cost: unitCost,
-          selling_price: sellingPrice
-        }])
-        .select()
-        .single();
-
-      if (batchError) throw batchError;
-
-      const { data: userData, error: userError } = await supabase.auth.getUser();
-      if (userError || !userData?.user) {
-        throw new Error("Batch created, but stock movement failed: you are not logged in.");
-      }
-
-      const { error: movementError } = await supabase
-        .from("stock_movements")
-        .insert([{
-          batch_id: batch.id,
-          movement_type: "received",
-          quantity: quantity,
-          reference_number: batch.batch_number,
-          notes: "Initial stock received",
-          created_by: userData.user.id
-        }]);
-
-      if (movementError) throw movementError;
+      await receiveStock({
+        productId: batchData.product_id,
+        batchNumber: batchData.batch_number.trim(),
+        manufacturingDate: batchData.manufacturing_date || null,
+        expiryDate: batchData.expiry_date,
+        supplier: batchData.supplier.trim() || null,
+        quantity,
+        unitCost,
+        sellingPrice,
+      });
 
       setBatchData({
         product_id: "", batch_number: "", manufacturing_date: "",

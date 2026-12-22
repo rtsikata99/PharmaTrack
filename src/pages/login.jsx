@@ -1,14 +1,15 @@
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { supabase } from "../services/supabase";
-import { Pill, Eye, EyeOff, Lock, Mail, LogIn, UserPlus } from "lucide-react";
+import { Pill, Eye, EyeOff, Lock, Mail, LogIn } from "lucide-react";
+import { APP_NAME, SHORT_DESCRIPTION } from "../brand";
 
 function Login({ onLogin }) {
+  const navigate = useNavigate();
   const [role, setRole] = useState("manager");
-  const [mode, setMode] = useState("login"); // 'login' | 'signup' (staff only)
   const [email, setEmail] = useState("");
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
-  const [fullName, setFullName] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -21,41 +22,47 @@ function Login({ onLogin }) {
     setSuccess("");
 
     try {
+      const loginEmail =
+        role === "staff"
+          ? username.includes("@")
+            ? username.trim()
+            : `${username.trim().toLowerCase()}@staff.pharmatrack.local`
+          : email.trim();
+
       const { data, error: authError } =
         await supabase.auth.signInWithPassword({
-          email,
+          email: loginEmail,
           password,
         });
 
       if (authError) throw authError;
 
-      const { data: profile, error: profileError } =
-        await supabase
+      let profile = null;
+      const withAvatar = await supabase
+        .from("profiles")
+        .select("id, full_name, role, avatar_url, is_active")
+        .eq("id", data.user.id)
+        .single();
+
+      if (!withAvatar.error && withAvatar.data) {
+        profile = withAvatar.data;
+      } else {
+        const minimal = await supabase
           .from("profiles")
-          .select("full_name, role")
+          .select("id, full_name, role, is_active")
           .eq("id", data.user.id)
           .single();
+        if (!minimal.error && minimal.data) {
+          profile = minimal.data;
+        }
+      }
 
-      if (profileError || !profile) {
-        // Authentication succeeded. A profile-read/missing failure must not
-        // block login or sign the user out — proceed with a fallback profile
-        // and surface a warning. The app's auth listener reloads the real one.
+      if (!profile) {
+        await supabase.auth.signOut();
         setError(
-          profileError
-            ? "Signed in, but we could not load your profile. You may need to contact your administrator."
-            : "No pharmacy profile found for this account. Signed in with a temporary staff profile."
+          "No pharmacy profile found for this account. Contact your administrator."
         );
-        onLogin({
-          user: data.user,
-          profile: {
-            id: data.user.id,
-            full_name:
-              data.user.user_metadata?.full_name ||
-              data.user.email ||
-              "User",
-            role: "staff",
-          },
-        });
+        setLoading(false);
         return;
       }
 
@@ -65,17 +72,29 @@ function Login({ onLogin }) {
         return;
       }
 
+      if (profile.is_active === false) {
+        await supabase.auth.signOut();
+        setError("Your account has been deactivated. Contact your administrator.");
+        setLoading(false);
+        return;
+      }
+
       if (profile.role !== role) {
-        const selectedLabel = role === "manager" ? "Manager" : "Staff";
+        if (role === "manager") {
+          throw new Error(
+            "Your account does not have Manager access. Please select Staff Login."
+          );
+        }
         throw new Error(
-          `This account is registered as a ${profile.role}, not a ${selectedLabel}. Please select the correct role.`
+          "Your account does not have Staff access. Please select Manager Login."
         );
       }
 
-      onLogin({
+      await onLogin({
         user: data.user,
         profile,
       });
+      navigate("/", { replace: false });
     } catch (err) {
       await supabase.auth.signOut();
       setError(err.message || "Unable to sign in.");
@@ -84,66 +103,15 @@ function Login({ onLogin }) {
     }
   }
 
-  async function handleSignup(e) {
-    e.preventDefault();
-    setLoading(true);
-    setError("");
-    setSuccess("");
-
-    if (password !== confirmPassword) {
-      setError("Passwords do not match.");
-      setLoading(false);
-      return;
-    }
-
-    try {
-      const { data, error: authError } = await supabase.auth.signUp({
-        email,
-        password,
-      });
-
-      if (authError) throw authError;
-
-      if (!data?.user) {
-        throw new Error("Unable to create account.");
-      }
-
-      const { error: profileError } = await supabase
-        .from("profiles")
-        .insert({
-          id: data.user.id,
-          full_name: fullName.trim(),
-          role: "staff",
-        });
-
-      if (profileError) throw profileError;
-
-      setSuccess(
-        "Account created successfully! Please check your email to confirm your account, then sign in."
-      );
-      setMode("login");
-      setEmail("");
-      setPassword("");
-      setConfirmPassword("");
-      setFullName("");
-    } catch (err) {
-      setError(err.message || "Unable to create account.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-50 px-4">
-
+    <div className="min-h-screen flex flex-col items-center justify-center bg-gray-50 px-4 py-8 gap-6">
       <div className="w-full max-w-md">
-
         <div className="mb-8 text-center">
           <div className="w-16 h-16 mx-auto mb-4 bg-[#0ea5a0] rounded-2xl flex items-center justify-center">
             <Pill size={32} className="text-white" />
           </div>
-          <h1 className="text-2xl font-bold text-gray-900 mb-2">PharmaTrack</h1>
-          <p className="text-gray-500 text-sm">Pharmacy Supply Chain Management</p>
+          <h1 className="text-2xl font-bold text-gray-900 mb-2">{APP_NAME}</h1>
+          <p className="text-gray-500 text-sm">{SHORT_DESCRIPTION}</p>
         </div>
 
         <div className="card">
@@ -155,7 +123,6 @@ function Login({ onLogin }) {
               <button
                 onClick={() => {
                   setRole("manager");
-                  setMode("login");
                   setError("");
                   setSuccess("");
                 }}
@@ -170,7 +137,6 @@ function Login({ onLogin }) {
               <button
                 onClick={() => {
                   setRole("staff");
-                  setMode("login");
                   setError("");
                   setSuccess("");
                 }}
@@ -188,179 +154,82 @@ function Login({ onLogin }) {
           <p className="text-sm text-gray-500 mb-4">
             {role === "manager"
               ? "Authorised pharmacy personnel only."
-              : "Sign in or create a staff account."}
+              : "Sign in with your staff account."}
           </p>
 
-          {role === "staff" && mode === "signup" ? (
-            <form onSubmit={handleSignup} className="space-y-4">
+          <form onSubmit={handleLogin} className="space-y-4">
+            {role === "staff" ? (
               <div>
                 <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wider mb-2">
-                  Full Name
+                  Username
                 </label>
+                <div className="relative">
+                  <Mail size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                  <input
+                    type="text"
+                    placeholder="Enter your username"
+                    className="input-field pl-10"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    required
+                  />
+                </div>
+              </div>
+            ) : (
+              <div>
+                <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wider mb-2">
+                  Email Address
+                </label>
+                <div className="relative">
+                  <Mail size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                  <input
+                    type="email"
+                    placeholder="Enter your email"
+                    className="input-field pl-10"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    required
+                  />
+                </div>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wider mb-2">
+                Password
+              </label>
+              <div className="relative">
+                <Lock size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
                 <input
-                  type="text"
-                  placeholder="Enter your full name"
-                  className="input-field"
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
+                  type={showPassword ? "text" : "password"}
+                  placeholder="Enter your password"
+                  className="input-field pl-10 pr-10"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
                   required
                 />
+                <button
+                  type="button"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                  onClick={() => setShowPassword(!showPassword)}
+                >
+                  {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                </button>
               </div>
+            </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wider mb-2">
-                  Email Address
-                </label>
-                <div className="relative">
-                  <Mail size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-                  <input
-                    type="email"
-                    placeholder="Enter your email"
-                    className="input-field pl-10"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    required
-                  />
-                </div>
-              </div>
+            {error && <div className="alert-error text-sm">{error}</div>}
+            {success && <div className="alert-success text-sm">{success}</div>}
 
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wider mb-2">
-                  Password
-                </label>
-                <div className="relative">
-                  <Lock size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-                  <input
-                    type={showPassword ? "text" : "password"}
-                    placeholder="Create a password"
-                    className="input-field pl-10 pr-10"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    required
-                    minLength="6"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wider mb-2">
-                  Confirm Password
-                </label>
-                <div className="relative">
-                  <Lock size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-                  <input
-                    type={showPassword ? "text" : "password"}
-                    placeholder="Confirm your password"
-                    className="input-field pl-10 pr-10"
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    required
-                  />
-                </div>
-              </div>
-
-              {error && (
-                <div className="alert-error text-sm">{error}</div>
-              )}
-              {success && (
-                <div className="alert-success text-sm">{success}</div>
-              )}
-
-              <button
-                type="submit"
-                className="btn-primary w-full"
-                disabled={loading}
-              >
-                {loading ? <UserPlus size={18} className="mr-2 animate-spin" /> : <UserPlus size={18} className="mr-2" />}
-                {loading ? "Creating account..." : "Create Staff Account"}
-              </button>
-
-              <button
-                type="button"
-                className="btn-ghost w-full text-sm text-[#0ea5a0] hover:text-[#0d7c78]"
-                onClick={() => {
-                  setMode("login");
-                  setError("");
-                  setSuccess("");
-                }}
-              >
-                Already have an account? Sign in
-              </button>
-            </form>
-          ) : (
-            <form onSubmit={handleLogin} className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wider mb-2">
-                  Email Address
-                </label>
-                <div className="relative">
-                  <Mail size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-                  <input
-                    type="email"
-                    placeholder="Enter your email"
-                    className="input-field pl-10"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    required
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wider mb-2">
-                  Password
-                </label>
-                <div className="relative">
-                  <Lock size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-                  <input
-                    type={showPassword ? "text" : "password"}
-                    placeholder="Enter your password"
-                    className="input-field pl-10 pr-10"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    required
-                  />
-                  <button
-                    type="button"
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
-                    onClick={() => setShowPassword(!showPassword)}
-                  >
-                    {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
-                  </button>
-                </div>
-              </div>
-
-              {error && (
-                <div className="alert-error text-sm">{error}</div>
-              )}
-
-              <button
-                type="submit"
-                className="btn-primary w-full"
-                disabled={loading}
-              >
-                {loading ? <LogIn size={18} className="mr-2 animate-spin" /> : <LogIn size={18} className="mr-2" />}
-                {loading ? "Signing in..." : "Sign In"}
-              </button>
-
-              {role === "staff" && (
-                <div className="mt-3">
-                  <button
-                    type="button"
-                    className="w-full btn-ghost text-sm text-[#0ea5a0] hover:text-[#0d7c78]"
-                    onClick={() => {
-                      setMode("signup");
-                      setError("");
-                      setSuccess("");
-                    }}
-                  >
-                    <UserPlus size={16} className="mr-2" />
-                    Don't have an account? Create staff account
-                  </button>
-                </div>
-              )}
-            </form>
-          )}
+            <button
+              type="submit"
+              className="btn-primary w-full"
+              disabled={loading}
+            >
+              {loading ? <LogIn size={18} className="mr-2 animate-spin" /> : <LogIn size={18} className="mr-2" />}
+              {loading ? "Signing in..." : "Sign In"}
+            </button>
+          </form>
 
           {role === "manager" && (
             <div className="mt-6 pt-6 border-t border-gray-100 text-center">
@@ -370,9 +239,14 @@ function Login({ onLogin }) {
             </div>
           )}
         </div>
-
       </div>
 
+      <div className="text-center space-y-1">
+        <p className="text-xs text-gray-400">
+          © {new Date().getFullYear()} Tsikata Raphael. All Rights Reserved.
+        </p>
+        <p className="text-xs text-gray-400">A Tsikata Raphael Company.</p>
+      </div>
     </div>
   );
 }
