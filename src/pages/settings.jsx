@@ -11,7 +11,7 @@ import { useSearchParams } from "react-router-dom";
 import { supabase } from "../services/supabase";
 import StaffManagement from "./StaffManagement";
 import About from "./About";
-import { ConfirmDialog } from "./stock-management/shared";
+import { ConfirmModal } from "../components/ConfirmModal";
 import { useToast } from "../components/Toast";
 import {
   User,
@@ -31,7 +31,6 @@ import {
   Info,
   Users,
   Shield,
-  AlertTriangle,
 } from "lucide-react";
 
 function SettingsPage({ role, profile, session }) {
@@ -879,35 +878,20 @@ function SettingsPage({ role, profile, session }) {
       {activeSection === "about" && <About role={role} />}
 
       {showDeleteAccountConfirm && (
-        <ConfirmDialog
+        <ConfirmModal
           title="Delete account"
+          description="You are about to delete your account and all of your data."
+          itemName={profile?.full_name}
+          warning="This action cannot be undone."
+          type="danger"
           confirmLabel="Delete Account"
           cancelLabel="Cancel"
-          tone="danger"
-          busy={deletingAccount}
-          onClose={() => {
+          loading={deletingAccount}
+          onCancel={() => {
             if (!deletingAccount) setShowDeleteAccountConfirm(false);
           }}
           onConfirm={handleDeleteAccount}
-        >
-          <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-xl bg-red-50 text-red-600 flex items-center justify-center flex-shrink-0">
-              <Trash2 size={18} />
-            </div>
-            <div className="min-w-0 flex-1 space-y-1">
-              <p className="text-sm text-gray-600">
-                You are about to delete your account and all of your data.
-              </p>
-              {profile?.full_name && (
-                <p className="text-sm text-gray-900 font-semibold break-words">{profile.full_name}</p>
-              )}
-            </div>
-          </div>
-          <p className="flex items-start gap-2 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-3 mt-4">
-            <AlertTriangle size={14} className="mt-0.5 flex-shrink-0" />
-            This action cannot be undone.
-          </p>
-        </ConfirmDialog>
+        />
       )}
     </div>
   );

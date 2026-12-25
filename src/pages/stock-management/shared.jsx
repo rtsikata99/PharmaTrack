@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { ConfirmModal } from "../../components/ConfirmModal";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -441,6 +442,9 @@ export function Modal({ title, subtitle, onClose, children, footer, size = "md" 
 
 export function ConfirmDialog({
   title,
+  description,
+  itemName,
+  warning,
   children,
   confirmLabel = "Confirm",
   cancelLabel = "Cancel",
@@ -449,30 +453,23 @@ export function ConfirmDialog({
   onConfirm,
   onClose,
 }) {
+  const type = tone === "danger" ? "danger" : tone === "warning" ? "warning" : "general";
+
   return (
-    <Modal
+    <ConfirmModal
       title={title}
-      onClose={busy ? () => {} : onClose}
-      size="sm"
-      footer={
-        <>
-          <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>
-            {cancelLabel}
-          </button>
-          <button
-            type="button"
-            className={tone === "danger" ? "btn-danger" : "btn-primary"}
-            onClick={onConfirm}
-            disabled={busy}
-          >
-            {busy && <Spinner size={15} className="mr-2" />}
-            {busy ? "Working..." : confirmLabel}
-          </button>
-        </>
-      }
+      description={description}
+      itemName={itemName}
+      warning={warning}
+      confirmLabel={confirmLabel}
+      cancelLabel={cancelLabel}
+      type={type}
+      loading={busy}
+      onConfirm={onConfirm}
+      onCancel={onClose}
     >
-      <div className="text-sm text-gray-600 space-y-2">{children}</div>
-    </Modal>
+      {children}
+    </ConfirmModal>
   );
 }
 

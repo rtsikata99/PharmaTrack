@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { supabase } from "../services/supabase";
 import { manageStaffAccount } from "../services/staffAccounts";
+import { ConfirmModal } from "../components/ConfirmModal";
 import {
   Users,
   UserPlus,
@@ -33,6 +34,7 @@ function StaffManagement({ role, profile }) {
   const [editName, setEditName] = useState("");
   const [editUsername, setEditUsername] = useState("");
   const [viewingStaff, setViewingStaff] = useState(null);
+  const [pendingToggle, setPendingToggle] = useState(null);
 
   async function load() {
     setLoading(true);
@@ -155,6 +157,7 @@ function StaffManagement({ role, profile }) {
       setError(err.message || "Could not update the staff account.");
     } finally {
       setSaving(false);
+      setPendingToggle(null);
     }
   }
 
@@ -405,7 +408,7 @@ function StaffManagement({ role, profile }) {
                                 : "bg-red-100 text-red-700 hover:bg-red-200"
                             }`}
                             disabled={saving || row.id === profile?.id}
-                            onClick={() => toggleActive(row)}
+                            onClick={() => setPendingToggle(row)}
                           >
                             {row.is_active === false ? (
                               <>
@@ -484,6 +487,35 @@ function StaffManagement({ role, profile }) {
             </button>
           </div>
         </div>
+      )}
+
+      {pendingToggle && (
+        <ConfirmModal
+          title={pendingToggle.is_active === false ? "Reactivate staff account" : "Deactivate staff account"}
+          description={
+            pendingToggle.is_active === false
+              ? "This staff member will be able to sign in again."
+              : "This staff member will no longer be able to sign in."
+          }
+          itemName={
+            [pendingToggle.full_name, pendingToggle.username || pendingToggle.email]
+              .filter(Boolean)
+              .join(" · ") || "This staff account"
+          }
+          warning={
+            pendingToggle.is_active === false
+              ? null
+              : "You can reactivate this account later."
+          }
+          type={pendingToggle.is_active === false ? "general" : "warning"}
+          confirmLabel={pendingToggle.is_active === false ? "Activate" : "Deactivate"}
+          cancelLabel="Cancel"
+          loading={saving}
+          onCancel={() => {
+            if (!saving) setPendingToggle(null);
+          }}
+          onConfirm={() => toggleActive(pendingToggle)}
+        />
       )}
 
       <p className="text-xs text-gray-400 flex items-center gap-1">

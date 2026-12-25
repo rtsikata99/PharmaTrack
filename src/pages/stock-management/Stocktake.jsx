@@ -5,6 +5,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { supabase } from "../../services/supabase";
+import { ConfirmModal } from "../../components/ConfirmModal";
 import {
   approveStocktake,
   cancelStocktake,
@@ -52,6 +53,7 @@ function Stocktake({ role, onBack }) {
   const [cancelling, setCancelling] = useState(false);
   const [approveOpen, setApproveOpen] = useState(false);
   const [approveNotes, setApproveNotes] = useState("");
+  const [pendingCancel, setPendingCancel] = useState(null);
 
   const profileMap = useMemo(() => {
     const map = {};
@@ -248,6 +250,17 @@ function Stocktake({ role, onBack }) {
     }
   }
 
+  function requestCancel(id) {
+    const record = stocktakes.find((item) => item.id === id);
+    setPendingCancel(record || { id });
+  }
+
+  async function confirmCancel() {
+    if (!pendingCancel) return;
+    await handleCancel(pendingCancel.id);
+    setPendingCancel(null);
+  }
+
   const allCounted = items.length > 0 && items.every((i) => i.physical_quantity !== "");
 
   const computedItems = useMemo(
@@ -387,7 +400,7 @@ function Stocktake({ role, onBack }) {
                 <button type="button" className="btn-primary" onClick={() => setApproveOpen(true)} disabled={approving}>
                   Approve & apply adjustments
                 </button>
-                <button type="button" className="btn-danger" onClick={() => handleCancel(activeId)} disabled={cancelling}>
+                <button type="button" className="btn-danger" onClick={() => requestCancel(activeId)} disabled={cancelling}>
                   {cancelling && <Spinner size={15} className="mr-2" />}
                   Cancel stocktake
                 </button>
@@ -396,7 +409,7 @@ function Stocktake({ role, onBack }) {
 
             {canCancel && !canApprove && (
               <div className="mt-5">
-                <button type="button" className="btn-danger" onClick={() => handleCancel(activeId)} disabled={cancelling}>
+                <button type="button" className="btn-danger" onClick={() => requestCancel(activeId)} disabled={cancelling}>
                   {cancelling && <Spinner size={15} className="mr-2" />}
                   Cancel stocktake
                 </button>
@@ -510,7 +523,7 @@ function Stocktake({ role, onBack }) {
                             <button
                               type="button"
                               className="btn-danger text-xs py-1.5 px-3"
-                              onClick={() => handleCancel(st.id)}
+                              onClick={() => requestCancel(st.id)}
                               disabled={cancelling}
                             >
                               Cancel
@@ -615,6 +628,27 @@ function Stocktake({ role, onBack }) {
             )}
           </div>
         </Modal>
+      )}
+
+      {pendingCancel && (
+        <ConfirmModal
+          title="Cancel stocktake"
+          description="This stocktake will be cancelled. Saved counts will not be applied to stock."
+          itemName={
+            [pendingCancel.stocktake_number, pendingCancel.title]
+              .filter(Boolean)
+              .join(" — ") || "This stocktake"
+          }
+          warning="This action cannot be undone."
+          type="danger"
+          confirmLabel="Cancel stocktake"
+          cancelLabel="Keep stocktake"
+          loading={cancelling}
+          onCancel={() => {
+            if (!cancelling) setPendingCancel(null);
+          }}
+          onConfirm={confirmCancel}
+        />
       )}
     </div>
   );
