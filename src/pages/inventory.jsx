@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { supabase } from "../services/supabase";
 import { receiveStock } from "../services/stockManagement";
-import { Pill, Package, Search, Trash2, Edit3, PlusCircle } from "lucide-react";
+import { ConfirmDialog } from "./stock-management/shared";
+import { useToast } from "../components/Toast";
+import { AlertTriangle, Pill, Package, Search, Trash2, Edit3, PlusCircle } from "lucide-react";
 
 const MS_PER_DAY = 1000 * 60 * 60 * 24;
 
@@ -34,6 +36,7 @@ function isExpired(dateText) {
 
 function Inventory({ role }) {
   const isManager = role === "manager";
+  const toast = useToast();
 
   const [products, setProducts] = useState([]);
   const [batches, setBatches] = useState([]);
@@ -47,6 +50,7 @@ function Inventory({ role }) {
   const [showBatchForm, setShowBatchForm] = useState(false);
   const [editingProduct, setEditingProduct] = useState(null);
   const [deletingProduct, setDeletingProduct] = useState(null);
+  const [pendingDelete, setPendingDelete] = useState(null);
   const [createdProduct, setCreatedProduct] = useState(null);
 
   const [searchTerm, setSearchTerm] = useState("");
@@ -202,10 +206,10 @@ function Inventory({ role }) {
 
   async function handleDeleteProduct(productId) {
     if (!isManager) return;
-    if (!window.confirm("Are you sure you want to delete this product? This action cannot be undone.")) return;
 
     setDeletingProduct(productId);
     setError("");
+    setSuccess("");
 
     try {
       const { error } = await supabase
@@ -215,13 +219,14 @@ function Inventory({ role }) {
 
       if (error) throw error;
 
-      setSuccess("Product deleted successfully.");
+      toast.success("Drug deleted successfully.");
       await fetchInventory();
     } catch (err) {
       console.error("Product delete error:", err);
-      setError(err.message || "Could not delete product.");
+      toast.error("The drug could not be deleted. Please try again.", "Deletion failed");
     } finally {
       setDeletingProduct(null);
+      setPendingDelete(null);
     }
   }
 
@@ -968,7 +973,7 @@ function Inventory({ role }) {
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleDeleteProduct(product.id)}
+                              onClick={() => setPendingDelete(product)}
                               className="text-xs text-red-600 hover:text-red-700 underline"
                               disabled={deletingProduct === product.id}
                             >
@@ -1102,8 +1107,43 @@ function Inventory({ role }) {
               </div>
             </div>
           </div>
-        )}
-      </div>
+              )}
+
+      {isManager && pendingDelete && (
+        <ConfirmDialog
+          title="Delete drug"
+          confirmLabel="Delete"
+          cancelLabel="Cancel"
+          tone="danger"
+          busy={deletingProduct === pendingDelete.id}
+          onClose={() => {
+            if (deletingProduct !== pendingDelete.id) setPendingDelete(null);
+          }}
+          onConfirm={() => handleDeleteProduct(pendingDelete.id)}
+        >
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-red-50 text-red-600 flex items-center justify-center flex-shrink-0">
+              <Trash2 size={18} />
+            </div>
+            <div className="min-w-0 flex-1 space-y-2">
+              <p className="text-sm text-gray-600">You are about to delete this drug from inventory:</p>
+              <div className="rounded-xl bg-[#f8fafc] border border-[#e2e8f0] px-3 py-2">
+                <p className="text-sm font-semibold text-gray-900 break-words">
+                  {[pendingDelete.generic_name, pendingDelete.strength].filter(Boolean).join(" ") || "This drug"}
+                </p>
+                {pendingDelete.sku && (
+                  <p className="text-xs text-gray-500">SKU: {pendingDelete.sku}</p>
+                )}
+              </div>
+            </div>
+          </div>
+          <p className="flex items-start gap-2 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-3 mt-4">
+            <AlertTriangle size={14} className="mt-0.5 flex-shrink-0" />
+            This action cannot be undone easily. Check the drug name before you continue.
+          </p>
+        </ConfirmDialog>
+      )}
+    </div>
   );
 }
 

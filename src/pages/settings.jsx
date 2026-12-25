@@ -11,6 +11,8 @@ import { useSearchParams } from "react-router-dom";
 import { supabase } from "../services/supabase";
 import StaffManagement from "./StaffManagement";
 import About from "./About";
+import { ConfirmDialog } from "./stock-management/shared";
+import { useToast } from "../components/Toast";
 import {
   User,
   Bell,
@@ -29,10 +31,12 @@ import {
   Info,
   Users,
   Shield,
+  AlertTriangle,
 } from "lucide-react";
 
 function SettingsPage({ role, profile, session }) {
   const isManager = role === "manager";
+  const toast = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const activeSection = searchParams.get("section") || "general";
   const setActiveSection = (section) => {
@@ -74,6 +78,7 @@ function SettingsPage({ role, profile, session }) {
   const [autoLogoutMinutes, setAutoLogoutMinutes] = useState(30);
   const [now, setNow] = useState(() => Date.now());
   const [deletingAccount, setDeletingAccount] = useState(false);
+  const [showDeleteAccountConfirm, setShowDeleteAccountConfirm] = useState(false);
   const [message, setMessage] = useState({ text: "", type: "info" });
   const [pushPrefs, setPushPrefs] = useState(null);
   const [pushPrefsLoading, setPushPrefsLoading] = useState(false);
@@ -270,13 +275,14 @@ function SettingsPage({ role, profile, session }) {
   };
 
   const handleDeleteAccount = async () => {
-    if (!window.confirm("Are you sure? This permanently deletes your account and all data.")) return;
     setDeletingAccount(true);
     try {
       await supabase.auth.signOut();
-      showMsg("Account deleted. Redirecting...", "info");
+      setShowDeleteAccountConfirm(false);
+      toast.info("Account deleted. Redirecting...");
     } catch (err) {
-      showMsg(err.message || "Could not delete account.", "error");
+      console.error("Account delete error:", err);
+      toast.error("We could not delete your account. Please try again.", "Deletion failed");
     } finally {
       setDeletingAccount(false);
     }
@@ -834,7 +840,7 @@ function SettingsPage({ role, profile, session }) {
             </div>
             <div className="p-6">
               <button
-                onClick={handleDeleteAccount}
+                onClick={() => setShowDeleteAccountConfirm(true)}
                 disabled={deletingAccount}
                 className="w-full flex items-center justify-center gap-2 text-sm font-medium text-red-600 hover:bg-red-100 rounded-xl border border-red-200 px-4 py-3 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
@@ -871,6 +877,38 @@ function SettingsPage({ role, profile, session }) {
       )}
 
       {activeSection === "about" && <About role={role} />}
+
+      {showDeleteAccountConfirm && (
+        <ConfirmDialog
+          title="Delete account"
+          confirmLabel="Delete Account"
+          cancelLabel="Cancel"
+          tone="danger"
+          busy={deletingAccount}
+          onClose={() => {
+            if (!deletingAccount) setShowDeleteAccountConfirm(false);
+          }}
+          onConfirm={handleDeleteAccount}
+        >
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-red-50 text-red-600 flex items-center justify-center flex-shrink-0">
+              <Trash2 size={18} />
+            </div>
+            <div className="min-w-0 flex-1 space-y-1">
+              <p className="text-sm text-gray-600">
+                You are about to delete your account and all of your data.
+              </p>
+              {profile?.full_name && (
+                <p className="text-sm text-gray-900 font-semibold break-words">{profile.full_name}</p>
+              )}
+            </div>
+          </div>
+          <p className="flex items-start gap-2 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-3 mt-4">
+            <AlertTriangle size={14} className="mt-0.5 flex-shrink-0" />
+            This action cannot be undone.
+          </p>
+        </ConfirmDialog>
+      )}
     </div>
   );
 }
