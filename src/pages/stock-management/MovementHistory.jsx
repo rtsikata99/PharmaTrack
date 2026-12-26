@@ -295,7 +295,12 @@ function MovementHistory({ onBack }) {
                       <td>{product ? productLabel(product) : "Unknown"}</td>
                       <td>{batch?.batch_number || "-"}</td>
                       <td>
-                        <Badge className={meta.badge}>{meta.label}</Badge>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge className={meta.badge}>{meta.label}</Badge>
+                          {m.voided_at && (
+                            <Badge className="bg-red-50 text-red-700 border-red-200">Voided</Badge>
+                          )}
+                        </div>
                       </td>
                       <td className="text-right font-semibold">{m.quantity}</td>
                       <td className="text-xs">{m.reference_number || "-"}</td>
@@ -348,6 +353,14 @@ function MovementHistory({ onBack }) {
                   <div>
                     <p className="text-xs font-semibold text-gray-600 uppercase tracking-wider mb-1">Notes</p>
                     <p className="text-sm text-gray-700 whitespace-pre-wrap">{detail.notes}</p>
+                  </div>
+                )}
+                {detail.voided_at && (
+                  <div className="rounded-xl bg-red-50 border border-red-200 p-4 space-y-1">
+                    <p className="text-xs font-bold uppercase tracking-wider text-red-700">Voided transaction</p>
+                    <p><span className="text-gray-500">Voided by:</span> <strong>{profileMap[detail.voided_by] || "-"}</strong></p>
+                    <p><span className="text-gray-500">Voided on:</span> <strong>{formatDateTime(detail.voided_at)}</strong></p>
+                    <p><span className="text-gray-500">Reason:</span> <strong>{detail.void_reason || "-"}</strong></p>
                   </div>
                 )}
               </div>

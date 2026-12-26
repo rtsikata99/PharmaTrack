@@ -290,8 +290,8 @@ function StaffDashboard({ profile, setProfile, session }) {
   return (
     <div className="min-h-screen bg-gray-50">
       <div className="flex h-screen overflow-hidden">
-        <aside className="bg-[#0e2a47] text-white w-72 flex-shrink-0 flex-col hidden lg:flex">
-          <div className="flex items-center gap-3 px-6 py-8 mb-6 border-b border-white/10">
+        <aside className="bg-[#0e2a47] text-white w-72 flex-shrink-0 flex-col hidden lg:flex h-screen max-h-screen overflow-hidden">
+          <div className="flex items-center gap-3 px-6 py-6 mb-4 border-b border-white/10 pb-4 flex-shrink-0">
             <div className="w-12 h-12 bg-gradient-to-br from-[#0ea5a0] via-[#0d7c78] to-[#0e2a47] rounded-2xl flex items-center justify-center shadow-lg">
               <Pill size={26} className="text-white" />
             </div>
@@ -300,9 +300,9 @@ function StaffDashboard({ profile, setProfile, session }) {
               <span className="text-xs opacity-60 uppercase tracking-wider">Staff Portal</span>
             </div>
           </div>
-          <div className="px-4 mb-6">
-            <div className="text-[10px] uppercase tracking-widest text-gray-400 font-semibold mb-4 px-2">Main Menu</div>
-            <nav className="space-y-1">
+          <div className="px-4 mb-4 flex-1 min-h-0 overflow-y-auto sidebar-nav">
+            <div className="text-[10px] uppercase tracking-widest text-gray-400 font-semibold mb-3 px-2">Main Menu</div>
+            <nav className="space-y-1 pr-1">
               {menuItems.map((item) => {
                 const Icon = item.icon;
                 const isActive = activePage === item.name;
@@ -314,14 +314,14 @@ function StaffDashboard({ profile, setProfile, session }) {
                     role="button"
                     tabIndex={0}
                   >
-                    <Icon size={18} />
-                    <span>{item.name}</span>
+                    <Icon size={18} className="flex-shrink-0" />
+                    <span className="truncate">{item.name}</span>
                   </div>
                 );
               })}
             </nav>
           </div>
-          <div className="mt-auto px-6 py-8 border-t border-white/10">
+          <div className="mt-auto px-6 py-6 border-t border-white/10 flex-shrink-0">
             <div className="flex items-center gap-3">
               <div className="w-11 h-11 bg-gradient-to-br from-[#0ea5a0] via-[#0d7c78] to-[#0e2a47] rounded-2xl flex items-center justify-center font-bold text-lg">
                 {displayName.charAt(0).toUpperCase()}
@@ -345,13 +345,14 @@ function StaffDashboard({ profile, setProfile, session }) {
         {mobileMenuOpen && (
           <div className="fixed inset-0 z-40 lg:hidden">
             <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={() => setMobileMenuOpen(false)} />
-            <aside className="absolute top-0 left-0 h-full w-72 bg-[#0e2a47] text-white shadow-2xl flex flex-col">
-              <div className="flex items-center justify-between px-6 py-6 border-b border-white/10">
+            <aside className="absolute top-0 left-0 h-full max-h-[100dvh] w-72 bg-[#0e2a47] text-white shadow-2xl flex flex-col overflow-hidden">
+              <div className="flex items-center justify-between px-6 py-6 border-b border-white/10 flex-shrink-0">
                 <h2 className="text-lg font-bold">PharmaTrack</h2>
                 <button onClick={() => setMobileMenuOpen(false)} className="text-gray-300 hover:text-white"><X size={20} /></button>
               </div>
-              <div className="px-4 mb-6">
-                <nav className="space-y-1">
+              <div className="px-4 mb-4 flex-1 min-h-0 overflow-y-auto sidebar-nav">
+                <div className="text-[10px] uppercase tracking-widest text-gray-400 font-semibold mb-3 px-2">Main Menu</div>
+                <nav className="space-y-1 pr-1">
                   {menuItems.map((item) => {
                     const Icon = item.icon;
                     const isActive = activePage === item.name;
@@ -363,12 +364,34 @@ function StaffDashboard({ profile, setProfile, session }) {
                         role="button"
                         tabIndex={0}
                       >
-                        <Icon size={18} />
-                        <span>{item.name}</span>
+                        <Icon size={18} className="flex-shrink-0" />
+                        <span className="truncate">{item.name}</span>
                       </div>
                     );
                   })}
                 </nav>
+              </div>
+              <div className="mt-auto px-6 py-6 border-t border-white/10 flex-shrink-0">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 bg-gradient-to-br from-[#0ea5a0] via-[#0d7c78] to-[#0e2a47] rounded-full flex items-center justify-center font-bold text-lg">
+                    {displayName.charAt(0).toUpperCase()}
+                  </div>
+                  <div className="min-w-0">
+                    <strong className="block text-sm text-white truncate">{displayName}</strong>
+                    <span className="text-xs opacity-75 capitalize">Staff</span>
+                  </div>
+                </div>
+                <div className="mt-4">
+                  <button
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      supabase.auth.signOut();
+                    }}
+                    className="w-full btn-ghost text-xs py-2 text-gray-300 hover:text-white hover:bg-white/10 border border-white/10"
+                  >
+                    Sign out
+                  </button>
+                </div>
               </div>
             </aside>
           </div>

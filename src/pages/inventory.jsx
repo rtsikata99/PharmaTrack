@@ -1,11 +1,76 @@
 import { useEffect, useState } from "react";
 import { supabase } from "../services/supabase";
-import { receiveStock } from "../services/stockManagement";
+import { deleteDrug, receiveStock, restoreDrug } from "../services/stockManagement";
 import { ConfirmModal } from "../components/ConfirmModal";
 import { useToast } from "../components/Toast";
-import { Pill, Package, Search, Trash2, Edit3, PlusCircle } from "lucide-react";
+import { Pill, Package, Search, Trash2, Edit3, PlusCircle, ArchiveRestore } from "lucide-react";
 
 const MS_PER_DAY = 1000 * 60 * 60 * 24;
+
+// Older records can hold JSON text or objects instead of plain text.
+// This turns any stored value into readable text for display and search.
+function flattenDrugValue(value) {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => flattenDrugValue(item)).filter(Boolean).join(", ");
+  }
+  if (typeof value === "object") {
+    for (const key of [
+      "generic_name", "name", "drug_name", "label", "brand_name",
+      "strength", "text", "value", "title"
+    ]) {
+      const flat = flattenDrugValue(value[key]);
+      if (flat) return flat;
+    }
+    return Object.entries(value)
+      .map(([key, item]) => {
+        const flat = flattenDrugValue(item);
+        return flat ? `${key}: ${flat}` : "";
+      })
+      .filter(Boolean)
+      .join(" · ");
+  }
+  return "";
+}
+
+function safeText(value, fallback = "") {
+  if (value === null || value === undefined) return fallback;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return fallback;
+    const looksLikeJson =
+      (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+      (trimmed.startsWith("[") && trimmed.endsWith("]"));
+    if (looksLikeJson) {
+      try {
+        const flat = flattenDrugValue(JSON.parse(trimmed));
+        if (flat) return flat;
+      } catch {
+        // Not valid JSON. Show the original text.
+      }
+    }
+    return trimmed;
+  }
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (typeof value === "object") {
+    const flat = flattenDrugValue(value);
+    if (flat) return flat;
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+}
+
+function drugLabel(product) {
+  if (!product) return "Unknown drug";
+  return `${safeText(product.generic_name, "Unknown drug")} ${safeText(product.strength)}`.trim();
+}
 
 function startOfToday() {
   const today = new Date();
@@ -50,8 +115,11 @@ function Inventory({ role }) {
   const [showBatchForm, setShowBatchForm] = useState(false);
   const [editingProduct, setEditingProduct] = useState(null);
   const [deletingProduct, setDeletingProduct] = useState(null);
+  const [deleteError, setDeleteError] = useState("");
+  const [restoringProduct, setRestoringProduct] = useState(null);
   const [pendingDelete, setPendingDelete] = useState(null);
   const [createdProduct, setCreatedProduct] = useState(null);
+  const [showArchived, setShowArchived] = useState(false);
 
   const [searchTerm, setSearchTerm] = useState("");
 
@@ -208,25 +276,52 @@ function Inventory({ role }) {
     if (!isManager) return;
 
     setDeletingProduct(productId);
+    setDeleteError("");
     setError("");
     setSuccess("");
 
     try {
-      const { error } = await supabase
-        .from("products")
-        .delete()
-        .eq("id", productId);
+      const result = await deleteDrug(productId);
 
-      if (error) throw error;
+      if (result?.status === "archived") {
+        const reason = result.reason ||
+          "This drug has stock history, so it was archived instead of deleted. Its history is kept.";
+        setSuccess(`${safeText(result.generic_name, "The drug")} was archived. ${reason}`);
+        toast.success(reason, "Drug archived, not deleted");
+      } else {
+        setSuccess("Drug deleted from inventory.");
+        toast.success("The drug was deleted from inventory.", "Drug deleted");
+      }
 
-      toast.success("Drug deleted successfully.");
+      setPendingDelete(null);
       await fetchInventory();
     } catch (err) {
       console.error("Product delete error:", err);
-      toast.error("The drug could not be deleted. Please try again.", "Deletion failed");
+      const message = err.message || "The drug could not be deleted. Please try again.";
+      setDeleteError(message);
+      toast.error(message, "Deletion failed");
     } finally {
       setDeletingProduct(null);
-      setPendingDelete(null);
+    }
+  }
+
+  async function handleRestoreProduct(product) {
+    if (!isManager || !product) return;
+    setRestoringProduct(product.id);
+    setError("");
+    setSuccess("");
+    try {
+      await restoreDrug(product.id);
+      setSuccess(`${drugLabel(product)} was restored to the active inventory list.`);
+      toast.success("The drug is active again.", "Drug restored");
+      await fetchInventory();
+    } catch (err) {
+      console.error("Product restore error:", err);
+      const message = err.message || "The drug could not be restored.";
+      setError(message);
+      toast.error(message, "Restore failed");
+    } finally {
+      setRestoringProduct(null);
     }
   }
 
@@ -305,12 +400,15 @@ function Inventory({ role }) {
       );
   }
 
-  const lowStock = products.filter(product => {
+  const activeProducts = products.filter(product => !product.archived_at);
+  const archivedProducts = products.filter(product => !!product.archived_at);
+
+  const lowStock = activeProducts.filter(product => {
     const stock = getStock(product.id);
     return stock > 0 && stock <= Number(product.reorder_level || 0);
   }).length;
 
-  const outOfStock = products.filter(product => getStock(product.id) === 0).length;
+  const outOfStock = activeProducts.filter(product => getStock(product.id) === 0).length;
 
   const expiringSoon = batches.filter(batch => {
     const days = daysUntil(batch.expiry_date);
@@ -330,15 +428,19 @@ function Inventory({ role }) {
   function getProductName(productId) {
     const product = products.find(p => p.id === productId);
     if (!product) return "Unknown product";
-    return `${product.generic_name} ${product.strength || ""}`.trim();
+    return drugLabel(product);
   }
 
-  const lowStockProducts = products.filter(product => {
+  const lowStockProducts = activeProducts.filter(product => {
     const stock = getStock(product.id);
     return stock <= Number(product.reorder_level || 0);
   });
 
-  const filteredProducts = products.filter(product => {
+  const listedProducts = showArchived
+    ? [...activeProducts, ...archivedProducts]
+    : activeProducts;
+
+  const filteredProducts = listedProducts.filter(product => {
     const search = searchTerm.toLowerCase();
     return [
       product.generic_name,
@@ -348,6 +450,7 @@ function Inventory({ role }) {
       product.category,
       product.manufacturer
     ]
+      .map(value => safeText(value))
       .filter(Boolean)
       .join(" ")
       .toLowerCase()
@@ -701,9 +804,9 @@ function Inventory({ role }) {
                   onChange={e => setBatchData({ ...batchData, product_id: e.target.value })}
                 >
                   <option value="">Select Medicine</option>
-                  {products.map(product => (
+                  {activeProducts.map(product => (
                     <option key={product.id} value={product.id}>
-                      {product.generic_name} {product.strength || ""}
+                      {drugLabel(product)}
                     </option>
                   ))}
                 </select>
@@ -817,7 +920,7 @@ function Inventory({ role }) {
       <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-4">
         <div className="stat-card">
           <h3 className="text-xs font-semibold text-gray-400 uppercase tracking-wider">Total Products</h3>
-          <h2 className="text-2xl font-bold text-gray-900 mt-1">{products.length}</h2>
+          <h2 className="text-2xl font-bold text-gray-900 mt-1">{activeProducts.length}</h2>
         </div>
         <div className="stat-card">
           <h3 className="text-xs font-semibold text-gray-400 uppercase tracking-wider">Low Stock</h3>
@@ -859,7 +962,7 @@ function Inventory({ role }) {
                   const stock = getStock(product.id);
                   return (
                     <tr key={product.id}>
-                      <td>{product.generic_name} {product.strength || ""}</td>
+                      <td>{drugLabel(product)}</td>
                       <td>{stock}</td>
                       <td>{product.reorder_level}</td>
                       <td>
@@ -880,15 +983,26 @@ function Inventory({ role }) {
       <div className="card">
         <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-6">
           <h2 className="text-lg font-bold text-gray-900">Product Inventory</h2>
-          <div className="relative w-full md:w-80">
-            <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-            <input
-              type="text"
-              placeholder="Search medicines..."
-              className="input-field pl-10"
-              value={searchTerm}
-              onChange={e => setSearchTerm(e.target.value)}
-            />
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3 w-full md:w-auto">
+            <label className="flex items-center gap-2 text-xs font-semibold text-gray-600 whitespace-nowrap">
+              <input
+                type="checkbox"
+                className="rounded border-gray-300"
+                checked={showArchived}
+                onChange={e => setShowArchived(e.target.checked)}
+              />
+              Show archived ({archivedProducts.length})
+            </label>
+            <div className="relative w-full md:w-72">
+              <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+              <input
+                type="text"
+                placeholder="Search medicines..."
+                className="input-field pl-10"
+                value={searchTerm}
+                onChange={e => setSearchTerm(e.target.value)}
+              />
+            </div>
           </div>
         </div>
 
@@ -923,9 +1037,13 @@ function Inventory({ role }) {
                 ) : (
                   filteredProducts.map(product => {
                     const stock = getStock(product.id);
+                    const isArchived = !!product.archived_at;
                     let status = "In Stock";
                     let statusClass = "badge-success";
-                    if (stock === 0) {
+                    if (isArchived) {
+                      status = "Archived";
+                      statusClass = "badge-info";
+                    } else if (stock === 0) {
                       status = "Out of Stock";
                       statusClass = "badge-error";
                     } else if (stock <= Number(product.reorder_level)) {
@@ -934,51 +1052,73 @@ function Inventory({ role }) {
                     }
                     return (
                       <tr key={product.id}>
-                        <td>{product.generic_name}</td>
-                        <td>{product.brand_name || "-"}</td>
-                        <td>{product.strength || "-"}</td>
-                        <td>{product.dosage_form || "-"}</td>
-                        <td>{product.category || "-"}</td>
-                        <td>{product.manufacturer || "-"}</td>
+                        <td>{safeText(product.generic_name, "Unknown drug")}</td>
+                        <td>{safeText(product.brand_name) || "-"}</td>
+                        <td>{safeText(product.strength) || "-"}</td>
+                        <td>{safeText(product.dosage_form) || "-"}</td>
+                        <td>{safeText(product.category) || "-"}</td>
+                        <td>{safeText(product.manufacturer) || "-"}</td>
                         <td>{stock}</td>
                         <td>{product.reorder_level}</td>
                         <td>
-                          <span className={`badge ${statusClass}`}>{status}</span>
+                          <span
+                            className={`badge ${statusClass}`}
+                            title={isArchived ? (safeText(product.archive_reason) || "This drug has stock history") : undefined}
+                          >
+                            {status}
+                          </span>
                         </td>
                         {isManager && (
                           <td className="text-center">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setFormData({
-                                  sku: product.sku || "",
-                                  generic_name: product.generic_name || "",
-                                  brand_name: product.brand_name || "",
-                                  strength: product.strength || "",
-                                  dosage_form: product.dosage_form || "",
-                                  category: product.category || "",
-                                  manufacturer: product.manufacturer || "",
-                                  unit_of_measure: product.unit_of_measure || "unit",
-                                  reorder_level: product.reorder_level || 10
-                                });
-                                setEditingProduct(product);
-                                setShowProductForm(true);
-                                setShowBatchForm(false);
-                                setError("");
-                                setSuccess("");
-                              }}
-                              className="text-xs text-blue-600 hover:text-blue-700 underline mr-3"
-                            >
-                              <Edit3 size={14} className="mr-1" /> Edit
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setPendingDelete(product)}
-                              className="text-xs text-red-600 hover:text-red-700 underline"
-                              disabled={deletingProduct === product.id}
-                            >
-                              <Trash2 size={14} className="mr-1" /> Delete
-                            </button>
+                            {isArchived ? (
+                              <button
+                                type="button"
+                                onClick={() => handleRestoreProduct(product)}
+                                className="text-xs text-[#0d7c78] hover:underline"
+                                disabled={restoringProduct === product.id}
+                              >
+                                <ArchiveRestore size={14} className="mr-1" />
+                                {restoringProduct === product.id ? "Restoring..." : "Restore"}
+                              </button>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setFormData({
+                                      sku: safeText(product.sku),
+                                      generic_name: safeText(product.generic_name),
+                                      brand_name: safeText(product.brand_name),
+                                      strength: safeText(product.strength),
+                                      dosage_form: safeText(product.dosage_form),
+                                      category: safeText(product.category),
+                                      manufacturer: safeText(product.manufacturer),
+                                      unit_of_measure: product.unit_of_measure || "unit",
+                                      reorder_level: product.reorder_level || 10
+                                    });
+                                    setEditingProduct(product);
+                                    setShowProductForm(true);
+                                    setShowBatchForm(false);
+                                    setError("");
+                                    setSuccess("");
+                                  }}
+                                  className="text-xs text-blue-600 hover:text-blue-700 underline mr-3"
+                                >
+                                  <Edit3 size={14} className="mr-1" /> Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDeleteError("");
+                                    setPendingDelete(product);
+                                  }}
+                                  className="text-xs text-red-600 hover:text-red-700 underline"
+                                  disabled={deletingProduct === product.id}
+                                >
+                                  <Trash2 size={14} className="mr-1" /> Delete
+                                </button>
+                              </>
+                            )}
                           </td>
                         )}
                       </tr>
@@ -1028,13 +1168,13 @@ function Inventory({ role }) {
                   return (
                     <tr key={batch.id}>
                       <td>{getProductName(batch.product_id)}</td>
-                      <td>{batch.batch_number || "-"}</td>
+                      <td>{safeText(batch.batch_number) || "-"}</td>
                       <td>{Number(batch.quantity_on_hand || 0)}</td>
                       <td>{batch.expiry_date || "-"}</td>
                       <td>
                         <span className={`badge ${badgeLevel}`}>{info.label}</span>
                       </td>
-                      <td>{batch.supplier || "-"}</td>
+                      <td>{safeText(batch.supplier) || "-"}</td>
                       <td>{Number(batch.unit_cost || 0).toFixed(2)}</td>
                       <td>{Number(batch.selling_price || 0).toFixed(2)}</td>
                     </tr>
@@ -1062,23 +1202,23 @@ function Inventory({ role }) {
                 <div className="flex items-center justify-between p-3 rounded-xl border border-[#e2e8f0] bg-[#f8fafc]">
                   <div>
                     <p className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Generic Name</p>
-                    <p className="text-sm font-semibold text-gray-900">{createdProduct.generic_name}</p>
+                    <p className="text-sm font-semibold text-gray-900">{safeText(createdProduct.generic_name)}</p>
                   </div>
-                  <span className="text-xs text-gray-400">#{createdProduct.id.slice(-8)}</span>
+                  <span className="text-xs text-gray-400">#{String(createdProduct.id || "").slice(-8)}</span>
                 </div>
-                {createdProduct.brand_name && (
+                {safeText(createdProduct.brand_name) && (
                   <div className="flex items-center justify-between p-3 rounded-xl border border-[#e2e8f0] bg-[#f8fafc]">
                     <div>
                       <p className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Brand Name</p>
-                      <p className="text-sm text-gray-900">{createdProduct.brand_name}</p>
+                      <p className="text-sm text-gray-900">{safeText(createdProduct.brand_name)}</p>
                     </div>
                   </div>
                 )}
-                {createdProduct.sku && (
+                {safeText(createdProduct.sku) && (
                   <div className="flex items-center justify-between p-3 rounded-xl border border-[#e2e8f0] bg-[#f8fafc]">
                     <div>
                       <p className="text-xs font-semibold text-gray-600 uppercase tracking-wider">SKU</p>
-                      <p className="text-sm text-gray-900 font-mono">{createdProduct.sku}</p>
+                      <p className="text-sm text-gray-900 font-mono">{safeText(createdProduct.sku)}</p>
                     </div>
                   </div>
                 )}
@@ -1109,26 +1249,47 @@ function Inventory({ role }) {
           </div>
               )}
 
-      {isManager && pendingDelete && (
-        <ConfirmModal
-          title="Delete drug"
-          description="You are about to delete this drug from inventory."
-          itemName={
-            `${[pendingDelete.generic_name, pendingDelete.strength].filter(Boolean).join(" ") || "This drug"}${
-              pendingDelete.sku ? ` · SKU: ${pendingDelete.sku}` : ""
-            }`
-          }
-          warning="This action cannot be undone easily. Check the drug name before you continue."
-          type="danger"
-          confirmLabel="Delete"
-          cancelLabel="Cancel"
-          loading={deletingProduct === pendingDelete.id}
-          onCancel={() => {
-            if (deletingProduct !== pendingDelete.id) setPendingDelete(null);
-          }}
-          onConfirm={() => handleDeleteProduct(pendingDelete.id)}
-        />
-      )}
+      {isManager && pendingDelete && (() => {
+        const historyBatches = batches.filter(
+          (batch) => batch.product_id === pendingDelete.id
+        );
+        const willArchive = historyBatches.length > 0;
+        return (
+          <ConfirmModal
+            title={willArchive ? "Archive drug" : "Delete drug"}
+            description={
+              willArchive
+                ? `This drug has ${historyBatches.length} batch record${historyBatches.length === 1 ? "" : "s"} and stock history. It will be archived, not deleted. Its batches, stock movements and history stay in the system.`
+                : "This drug has no batches or stock history. It will be permanently deleted from inventory."
+            }
+            itemName={`${drugLabel(pendingDelete)}${
+              safeText(pendingDelete.sku) ? ` · SKU: ${safeText(pendingDelete.sku)}` : ""
+            }`}
+            warning={
+              willArchive
+                ? "Archived drugs cannot be dispensed. You can restore this drug from the archived list at any time."
+                : "Permanent deletion cannot be undone."
+            }
+            type={willArchive ? "warning" : "danger"}
+            confirmLabel={willArchive ? "Archive drug" : "Delete drug"}
+            cancelLabel="Cancel"
+            loading={deletingProduct === pendingDelete.id}
+            onCancel={() => {
+              if (deletingProduct !== pendingDelete.id) {
+                setPendingDelete(null);
+                setDeleteError("");
+              }
+            }}
+            onConfirm={() => handleDeleteProduct(pendingDelete.id)}
+          >
+            {deleteError && (
+              <div className="alert-error text-sm" role="alert">
+                {deleteError}
+              </div>
+            )}
+          </ConfirmModal>
+        );
+      })()}
     </div>
   );
 }

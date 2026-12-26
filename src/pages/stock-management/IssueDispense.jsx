@@ -73,9 +73,15 @@ function IssueDispense({ onBack }) {
     setRequestId(null);
   }, [selectedProductId, quantity, reason, reference, notes]);
 
+  // Archived drugs keep their history but cannot be dispensed.
+  const activeProducts = useMemo(
+    () => products.filter((product) => !product.archived_at),
+    [products]
+  );
+
   const selectedProduct = useMemo(
-    () => products.find((product) => product.id === selectedProductId) || null,
-    [products, selectedProductId]
+    () => activeProducts.find((product) => product.id === selectedProductId) || null,
+    [activeProducts, selectedProductId]
   );
 
   const productBatches = useMemo(() => {
@@ -124,8 +130,8 @@ function IssueDispense({ onBack }) {
   const filteredProducts = useMemo(() => {
     const query = productSearch.trim().toLowerCase();
     const list = !query
-      ? products
-      : products.filter((product) =>
+      ? activeProducts
+      : activeProducts.filter((product) =>
           [
             product.generic_name,
             product.brand_name,
@@ -139,7 +145,7 @@ function IssueDispense({ onBack }) {
             .includes(query)
         );
     return list.slice(0, 8);
-  }, [products, productSearch]);
+  }, [activeProducts, productSearch]);
 
   const quantityNumber = Number(quantity);
   const quantityIsValid = Number.isInteger(quantityNumber) && quantityNumber > 0;
@@ -267,7 +273,7 @@ function IssueDispense({ onBack }) {
 
       {loading ? (
         <div className="card"><LoadingBlock label="Loading medicines and batches..." /></div>
-      ) : products.length === 0 ? (
+      ) : activeProducts.length === 0 ? (
         <div className="card">
           <EmptyState
             icon={PackageMinus}
@@ -355,8 +361,8 @@ function IssueDispense({ onBack }) {
                       })
                     )}
                   </div>
-                  {products.length > 8 && !productSearch.trim() && (
-                    <p className="text-xs text-gray-400">Showing the first 8 medicines. Type to search all {products.length}.</p>
+                  {activeProducts.length > 8 && !productSearch.trim() && (
+                    <p className="text-xs text-gray-400">Showing the first 8 medicines. Type to search all {activeProducts.length}.</p>
                   )}
                 </div>
               )}

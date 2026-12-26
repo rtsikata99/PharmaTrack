@@ -116,7 +116,25 @@ export async function fetchOverviewStats(isManager) {
   };
 }
 
+// ----- Drug records -----
+
+export function deleteDrug(productId) {
+  return callStockRpc("delete_product", { p_product_id: productId }, "Could not delete this drug.");
+}
+
+export function restoreDrug(productId) {
+  return callStockRpc("restore_product", { p_product_id: productId }, "Could not restore this drug.");
+}
+
 // ----- Stock operations -----
+
+export function voidStockMovement(movementId, reason, notes) {
+  return callStockRpc(
+    "void_stock_movement",
+    { p_movement_id: movementId, p_reason: reason, p_notes: notes || null },
+    "Could not void this transaction."
+  );
+}
 
 export function receiveStock({ productId, batchNumber, manufacturingDate, expiryDate, supplier, quantity, unitCost, sellingPrice }) {
   return callStockRpc(
@@ -162,6 +180,46 @@ export function adjustStock({ batchId, direction, quantity, reason, notes, refer
       p_reference: reference || null,
     },
     "Could not adjust stock."
+  );
+}
+
+// ----- Expiry actions (atomic in the database) -----
+
+export function disposeStock({ batchId, quantity, reason, notes, reference, requestId }) {
+  return callStockRpc(
+    "dispose_stock",
+    {
+      p_batch_id: batchId,
+      p_quantity: quantity,
+      p_reason: reason || null,
+      p_notes: notes || null,
+      p_reference: reference || null,
+      p_request_id: requestId || null,
+    },
+    "Could not record the disposal."
+  );
+}
+
+export function returnStockToSupplier({ batchId, quantity, reason, notes, reference, requestId }) {
+  return callStockRpc(
+    "return_stock_to_supplier",
+    {
+      p_batch_id: batchId,
+      p_quantity: quantity,
+      p_reason: reason || null,
+      p_notes: notes || null,
+      p_reference: reference || null,
+      p_request_id: requestId || null,
+    },
+    "Could not record the supplier return."
+  );
+}
+
+export function quarantineBatch({ batchId, notes, reference }) {
+  return callStockRpc(
+    "quarantine_batch",
+    { p_batch_id: batchId, p_notes: notes || null, p_reference: reference || null },
+    "Could not quarantine this batch."
   );
 }
 

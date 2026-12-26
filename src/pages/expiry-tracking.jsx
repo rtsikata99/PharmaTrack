@@ -38,6 +38,12 @@ import {
   normalizeThresholds,
   syncInAppExpiryAlerts,
 } from "../services/expiryAlerts";
+import {
+  disposeStock,
+  makeRequestId,
+  quarantineBatch,
+  returnStockToSupplier,
+} from "../services/stockManagement";
 
 const PRIMARY_BUTTON =
   "inline-flex items-center justify-center gap-2 rounded-xl bg-[#0ea5a0] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#0d7c78] disabled:cursor-not-allowed disabled:opacity-50";
@@ -772,86 +778,36 @@ function ExpiryTracking({ role }) {
 
     const notes = (actionModal.notes || "").trim();
     const reference = (actionModal.reference || "").trim();
+    const requestId = makeRequestId();
 
     setSubmitting(true);
     try {
+      // One database call per action. The database locks the batch, reads the
+      // live quantity and writes the movement, stock change and log together.
       if (type === "quarantine") {
-        const movementNote =
-          notes || "Batch marked as quarantined due to expiry";
-        const { error: movementError } = await supabase
-          .from("stock_movements")
-          .insert({
-            batch_id: batch.id,
-            movement_type: "quarantined",
-            quantity: qty,
-            reference_number: reference || null,
-            notes: movementNote,
-            created_by: userId,
-          });
-        if (movementError) throw movementError;
-
-        const { error: updateError } = await supabase
-          .from("product_batches")
-          .update({
-            stock_status: "quarantined",
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", batch.id);
-        if (updateError) throw updateError;
-
-        const { error: logError } = await supabase
-          .from("expiry_action_log")
-          .insert({
-            batch_id: batch.id,
-            action_type: "quarantined",
-            quantity_affected: qty,
-            notes: movementNote,
-            performed_by: userId,
-          });
-        if (logError) throw logError;
+        await quarantineBatch({
+          batchId: batch.id,
+          notes: notes || "Batch marked as quarantined due to expiry",
+          reference,
+        });
+      } else if (type === "dispose") {
+        await disposeStock({
+          batchId: batch.id,
+          quantity: qty,
+          reason: "Expired or damaged stock disposed",
+          notes,
+          reference,
+          requestId,
+        });
       } else {
-        const movementType = type === "dispose" ? "expired" : "return";
-        const actionType =
-          type === "dispose" ? "disposed" : "returned_to_supplier";
-        const defaultNote =
-          type === "dispose"
-            ? "Expired stock disposed"
-            : "Expired stock returned to supplier";
-        const movementNote = notes
-          ? `${defaultNote} · ${notes}`
-          : defaultNote;
-
-        const { error: movementError } = await supabase
-          .from("stock_movements")
-          .insert({
-            batch_id: batch.id,
-            movement_type: movementType,
-            quantity: qty,
-            reference_number: reference || null,
-            notes: movementNote,
-            created_by: userId,
-          });
-        if (movementError) throw movementError;
-
-        const { error: updateError } = await supabase
-          .from("product_batches")
-          .update({
-            quantity_on_hand: available - qty,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", batch.id);
-        if (updateError) throw updateError;
-
-        const { error: logError } = await supabase
-          .from("expiry_action_log")
-          .insert({
-            batch_id: batch.id,
-            action_type: actionType,
-            quantity_affected: qty,
-            notes: movementNote,
-            performed_by: userId,
-          });
-        if (logError) throw logError;
+        await returnStockToSupplier({
+          batchId: batch.id,
+          quantity: qty,
+          reason: `Returned to supplier: ${(batch.supplier || "").trim()}`,
+          notes,
+          reference,
+          requestId,
+        });
       }
 
       const successText =
@@ -868,7 +824,10 @@ function ExpiryTracking({ role }) {
     } catch (err) {
       console.error("Expiry action error:", err);
       let errorText = err.message || "Could not record the expiry action.";
-      if (/check constraint|schema cache|stock_status|column/i.test(errorText)) {
+      if (/could not find the function|function .* does not exist|schema cache/i.test(errorText)) {
+        errorText +=
+          " Apply supabase/016_expiry_actions_atomic.sql in Supabase, then try again.";
+      } else if (/check constraint|stock_status|column/i.test(errorText)) {
         errorText +=
           " Apply supabase/006_expiry_module_upgrade.sql in Supabase, then try again.";
       }
