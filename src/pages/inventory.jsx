@@ -283,10 +283,27 @@ function Inventory({ role }) {
     try {
       const result = await deleteDrug(productId);
 
-      if (result?.status === "archived") {
-        const reason = result.reason ||
+      // Do not trust the reply alone. Read the drug back and confirm what
+      // really happened in the database before any success message.
+      const { data: check, error: checkError } = await supabase
+        .from("products")
+        .select("id, archived_at, archive_reason, generic_name")
+        .eq("id", productId)
+        .maybeSingle();
+
+      if (checkError) throw checkError;
+
+      const stillListed = Boolean(check && !check.archived_at);
+      if (stillListed) {
+        throw new Error(
+          "The database reported no change, so this drug is still in inventory. Nothing was deleted."
+        );
+      }
+
+      if (check?.archived_at || result?.status === "archived") {
+        const reason = result?.reason || check?.archive_reason ||
           "This drug has stock history, so it was archived instead of deleted. Its history is kept.";
-        setSuccess(`${safeText(result.generic_name, "The drug")} was archived. ${reason}`);
+        setSuccess(`${safeText(result?.generic_name || check?.generic_name, "The drug")} was archived. ${reason}`);
         toast.success(reason, "Drug archived, not deleted");
       } else {
         setSuccess("Drug deleted from inventory.");
